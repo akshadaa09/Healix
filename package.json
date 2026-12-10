@@ -7,7 +7,7 @@
     "dev": "concurrently -n API,WEB -c green,cyan \"npm run dev:server\" \"npm run dev:web\"",
     "dev:web": "next dev",
     "dev:server": "tsx watch server/index.ts",
-    "build": "next build --webpack",
+    "build": "node scripts/next-build.mjs",
     "start": "concurrently -n API,WEB \"npx tsx server/index.ts\" \"next start\"",
     "seed": "tsx server/seed/runSeed.ts",
     "test:api": "tsx --test server/tests/api.test.ts"
