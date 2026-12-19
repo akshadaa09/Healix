@@ -193,8 +193,8 @@ export function TrustSection() {
   return (
     <section id="privacy" className="scroll-mt-24">
       <div className="mx-auto grid max-w-7xl items-center gap-12 px-5 py-20 md:px-8 md:py-28 lg:grid-cols-[1fr_1.1fr] lg:gap-20">
-        <motion.div {...reveal} className="relative aspect-[5/4] overflow-hidden rounded-[2.5rem]">
-          <Image src="/images/privacy.png" alt="A closed journal and stethoscope resting on a sunlit table" fill sizes="(min-width:1024px) 45vw, 90vw" className="object-cover" />
+        <motion.div {...reveal} className="relative aspect-[5/4] overflow-hidden rounded-3xl bg-secondary/40 md:rounded-[2.5rem]">
+          <Image src="/images/privacy.png" alt="A closed journal and stethoscope resting on a sunlit table" fill sizes="(min-width:1024px) 45vw, 90vw" className="object-contain lg:object-cover" />
         </motion.div>
         <motion.div {...reveal} className="flex flex-col gap-6">
           <Eyebrow>{t('nav.privacy')}</Eyebrow>

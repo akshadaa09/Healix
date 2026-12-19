@@ -86,8 +86,8 @@ router.get('/:id', async (req, res, next) => {
 router.post('/assess', aiRateLimiter, async (req, res, next) => {
   try {
     const body = assessSchema.parse(req.body)
-    if (body.symptoms.length === 0 && !body.customDescription) {
-      throw new HttpError(400, 'Please select at least one symptom or describe what you are experiencing.')
+    if (body.symptoms.length === 0 && (!body.customDescription || body.customDescription.length < 3 || !/\p{L}/u.test(body.customDescription))) {
+      throw new HttpError(400, 'Please select at least one symptom or describe what you are experiencing with letters.')
     }
 
     const profile = await UserProfile.findOne({ userId: req.user!.id }).lean()

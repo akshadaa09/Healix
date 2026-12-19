@@ -81,10 +81,15 @@
   }
   html {
     scroll-behavior: smooth;
+    max-width: 100%;
+    overflow-x: clip;
   }
   body {
     @apply bg-background text-foreground font-sans;
     font-feature-settings: 'ss01', 'cv11';
+    max-width: 100%;
+    overflow-x: clip;
+    -webkit-tap-highlight-color: transparent;
   }
   ::selection {
     background: var(--secondary);
@@ -104,6 +109,12 @@
   }
   .no-scrollbar {
     scrollbar-width: none;
+  }
+  .safe-area-pt {
+    padding-top: max(0.5rem, env(safe-area-inset-top, 0px));
+  }
+  .safe-area-pb {
+    padding-bottom: max(1rem, env(safe-area-inset-bottom, 0px));
   }
 }
 
@@ -178,4 +189,18 @@ html[data-elderly='true'] svg.lucide-volume-2 {
   width: 1.35rem;
   height: 1.35rem;
   stroke-width: 2.4;
+}
+
+/* Native Capacitor mobile safe-area & viewport-fit handling */
+html.capacitor-native .safe-area-pt {
+  padding-top: max(0.5rem, env(safe-area-inset-top, 0px));
+}
+
+html.capacitor-native .safe-area-pb {
+  padding-bottom: max(1rem, env(safe-area-inset-bottom, 0px));
+}
+
+html.capacitor-native body {
+  overscroll-behavior-y: contain;
+  -webkit-tap-highlight-color: transparent;
 }

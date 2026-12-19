@@ -72,5 +72,11 @@ export const env = {
   SMTP_USER: trim(process.env.SMTP_USER),
   SMTP_PASS: trim(process.env.SMTP_PASS),
   SMTP_FROM: trim(process.env.SMTP_FROM) || 'Healix <no-reply@healix.health>',
+  FIREBASE_PROJECT_ID: trim(process.env.FIREBASE_PROJECT_ID),
+  FIREBASE_CLIENT_EMAIL: trim(process.env.FIREBASE_CLIENT_EMAIL),
+  FIREBASE_PRIVATE_KEY: trim(process.env.FIREBASE_PRIVATE_KEY).replace(/\\n/g, '\n'),
+  FIREBASE_SERVICE_ACCOUNT_JSON: trim(process.env.FIREBASE_SERVICE_ACCOUNT_JSON),
+  FIREBASE_SERVICE_ACCOUNT_PATH:
+    trim(process.env.FIREBASE_SERVICE_ACCOUNT_PATH) || path.resolve(process.cwd(), 'secrets', 'firebase-service-account.json'),
   UPLOAD_DIR: path.resolve(process.cwd(), 'uploads'),
 }

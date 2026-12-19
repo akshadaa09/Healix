@@ -1,20 +1,20 @@
 'use client'
 
 import { AnimatePresence, motion } from 'framer-motion'
-import { X } from 'lucide-react'
-import { useEffect, useId, useRef } from 'react'
+import { ChevronDown, X } from 'lucide-react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { cn } from '@/lib/utils'
 
 export function Card({ className, children, ...props }: React.HTMLAttributes<HTMLDivElement>) {
   return (
-    <div className={cn('rounded-3xl border border-border bg-card p-5 md:p-6', className)} {...props}>
+    <div className={cn('min-w-0 max-w-full rounded-2xl border border-border bg-card p-3.5 sm:rounded-3xl sm:p-5 md:p-6', className)} {...props}>
       {children}
     </div>
   )
 }
 
 export function Eyebrow({ children, className }: { children: React.ReactNode; className?: string }) {
-  return <p className={cn('text-xs font-semibold uppercase tracking-[0.18em] text-primary/70', className)}>{children}</p>
+  return <p className={cn('text-[11px] font-semibold uppercase tracking-[0.16em] text-primary/75 sm:text-xs sm:tracking-[0.18em]', className)}>{children}</p>
 }
 
 export function PageHeader({
@@ -29,14 +29,84 @@ export function PageHeader({
   action?: React.ReactNode
 }) {
   return (
-    <header className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
-      <div className="flex max-w-2xl flex-col gap-2">
+    <header className="flex w-full min-w-0 flex-col gap-2.5 sm:gap-4 md:flex-row md:items-end md:justify-between">
+      <div className="flex w-full max-w-2xl min-w-0 flex-col gap-1 sm:gap-2">
         {eyebrow && <Eyebrow>{eyebrow}</Eyebrow>}
-        <h1 className="text-display text-4xl text-balance text-primary md:text-5xl">{title}</h1>
-        {description && <p className="leading-relaxed text-pretty text-muted-foreground">{description}</p>}
+        <h1 className="text-display break-words text-2xl text-balance text-primary sm:text-4xl md:text-5xl">{title}</h1>
+        {description && <p className="text-xs leading-relaxed text-pretty break-words text-muted-foreground sm:text-base">{description}</p>}
       </div>
-      {action}
+      {action ? <div className="flex w-full min-w-0 flex-wrap items-center gap-2 md:w-auto md:justify-end">{action}</div> : null}
     </header>
+  )
+}
+
+export function CollapsibleCard({
+  title,
+  subtitle,
+  badge,
+  icon,
+  defaultOpen = true,
+  mobileCollapsed = false,
+  className,
+  children,
+}: {
+  title: React.ReactNode
+  subtitle?: React.ReactNode
+  badge?: React.ReactNode
+  icon?: React.ReactNode
+  defaultOpen?: boolean
+  mobileCollapsed?: boolean
+  className?: string
+  children: React.ReactNode
+}) {
+  const [open, setOpen] = useState(defaultOpen)
+  const [isDesktop, setIsDesktop] = useState(false)
+
+  useEffect(() => {
+    if (!mobileCollapsed || typeof window === 'undefined') return
+    const mq = window.matchMedia('(min-width: 1024px)')
+    const sync = () => {
+      setIsDesktop(mq.matches)
+      if (mq.matches) setOpen(true)
+    }
+    setOpen(mq.matches)
+    sync()
+    mq.addEventListener('change', sync)
+    return () => mq.removeEventListener('change', sync)
+  }, [mobileCollapsed])
+
+  const effectiveOpen = mobileCollapsed && isDesktop ? true : open
+
+  return (
+    <Card className={cn('flex flex-col gap-3', className)}>
+      <button
+        type="button"
+        onClick={() => {
+          if (mobileCollapsed && isDesktop) return
+          setOpen((v) => !v)
+        }}
+        aria-expanded={effectiveOpen}
+        className={cn(
+          'flex w-full items-center justify-between gap-2 text-left outline-none',
+          mobileCollapsed && isDesktop ? 'cursor-default' : 'cursor-pointer',
+        )}
+      >
+        <div className="flex min-w-0 items-center gap-2.5">
+          {icon}
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-serif text-lg text-primary sm:text-2xl">{title}</span>
+              {badge}
+            </div>
+            {subtitle && <p className="truncate text-xs text-muted-foreground">{subtitle}</p>}
+          </div>
+        </div>
+        <span className={cn('flex size-8 shrink-0 items-center justify-center rounded-full bg-muted/70 text-foreground transition-transform', mobileCollapsed && 'lg:hidden', effectiveOpen && 'rotate-180')}>
+          <ChevronDown className="size-4" />
+        </span>
+      </button>
+      {effectiveOpen && <div className="flex flex-col gap-3 pt-1">{children}</div>}
+    </Card>
   )
 }
 
@@ -61,7 +131,7 @@ type BtnProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
 
 export function btnClass(variant: BtnProps['variant'] = 'primary', size: BtnProps['size'] = 'md') {
   return cn(
-    'inline-flex items-center justify-center gap-2 rounded-full font-medium transition-all outline-none focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0 cursor-pointer',
+    'inline-flex max-w-full items-center justify-center gap-2 rounded-full font-medium whitespace-normal text-center transition-all outline-none focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0 cursor-pointer',
     {
       primary: 'bg-primary text-primary-foreground hover:bg-primary/90',
       secondary: 'bg-secondary text-secondary-foreground hover:bg-secondary/70',
@@ -69,7 +139,7 @@ export function btnClass(variant: BtnProps['variant'] = 'primary', size: BtnProp
       outline: 'border border-border bg-card text-foreground hover:border-primary/40',
       coral: 'bg-accent text-accent-foreground hover:bg-accent/85',
     }[variant],
-    { sm: 'h-8 px-3.5 text-sm', md: 'h-10 px-5 text-sm', lg: 'h-12 px-7 text-base' }[size],
+    { sm: 'min-h-8 px-3.5 py-1 text-sm', md: 'min-h-10 px-5 py-1.5 text-sm', lg: 'min-h-12 px-7 py-2 text-base' }[size],
   )
 }
 
@@ -97,7 +167,7 @@ export function Field({
 }) {
   return (
     <div className="flex flex-col gap-1.5">
-      <label htmlFor={htmlFor} className="flex items-center justify-between text-sm font-medium text-foreground">
+      <label htmlFor={htmlFor} className="flex flex-wrap items-center justify-between gap-1 text-sm font-medium text-foreground">
         {label}
         {optional && <span className="text-xs font-normal text-muted-foreground">{optional}</span>}
       </label>
@@ -124,10 +194,10 @@ export function Chip({
       type="button"
       aria-pressed={active}
       className={cn(
-        'inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-4 text-sm transition',
+        'inline-flex h-9 max-w-full shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full border px-3.5 text-xs font-medium whitespace-nowrap transition sm:px-4 sm:text-sm',
         active
-          ? 'border-primary bg-primary text-primary-foreground'
-          : 'border-border bg-card text-foreground hover:border-primary/40',
+          ? 'border-primary bg-primary text-primary-foreground shadow-xs'
+          : 'border-border bg-card text-foreground hover:border-primary/40 hover:bg-secondary/35',
         className,
       )}
       {...props}
@@ -149,7 +219,7 @@ export function Tabs<T extends string>({
   className?: string
 }) {
   return (
-    <div role="tablist" className={cn('no-scrollbar flex gap-1 overflow-x-auto rounded-full bg-muted p-1', className)}>
+    <div role="tablist" className={cn('flex w-full max-w-full flex-wrap gap-1 rounded-2xl bg-muted p-1 sm:w-fit sm:rounded-full', className)}>
       {tabs.map((tab) => (
         <button
           key={tab.id}
@@ -158,7 +228,7 @@ export function Tabs<T extends string>({
           aria-selected={value === tab.id}
           onClick={() => onChange(tab.id)}
           className={cn(
-            'relative h-9 shrink-0 cursor-pointer rounded-full px-4 text-sm font-medium transition',
+            'relative h-9 max-w-full shrink-0 cursor-pointer rounded-full px-3.5 text-center text-xs font-medium whitespace-nowrap transition sm:px-4 sm:text-sm',
             value === tab.id ? 'text-primary-foreground' : 'text-muted-foreground hover:text-foreground',
           )}
         >
@@ -225,7 +295,7 @@ export function Modal({
             aria-labelledby={`${id}-title`}
             tabIndex={-1}
             className={cn(
-              'max-h-[92dvh] w-full overflow-y-auto rounded-t-3xl bg-card p-6 outline-none sm:rounded-3xl md:p-8',
+              'safe-area-pb max-h-[90dvh] w-full overflow-y-auto rounded-t-3xl bg-card p-4 pb-6 outline-none sm:rounded-3xl sm:p-6 md:p-8',
               wide ? 'sm:max-w-2xl' : 'sm:max-w-lg',
             )}
             initial={{ y: 40, opacity: 0 }}
@@ -233,7 +303,8 @@ export function Modal({
             exit={{ y: 40, opacity: 0 }}
             transition={{ type: 'spring', damping: 28, stiffness: 320 }}
           >
-            <div className="mb-5 flex items-start justify-between gap-4">
+            <div className="mx-auto mb-2.5 h-1 w-10 rounded-full bg-border sm:hidden" aria-hidden="true" />
+            <div className="mb-4 flex items-start justify-between gap-3 sm:mb-5">
               <div className="flex flex-col gap-1">
                 <h2 id={`${id}-title`} className="font-serif text-2xl text-primary">
                   {title}

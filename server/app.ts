@@ -6,9 +6,11 @@ import { isDbConnected } from './config/db'
 import { env } from './config/env'
 import { errorHandler } from './middleware/errorHandler'
 import { apiRateLimiter } from './middleware/rateLimit'
+import adminPortalRoutes from './routes/adminPortal'
 import assistantRoutes from './routes/assistant'
 import authRoutes from './routes/auth'
 import dietRoutes from './routes/diet'
+import doctorPortalRoutes from './routes/doctorPortal'
 import doctorRoutes from './routes/doctors'
 import i18nRoutes from './routes/i18n'
 import journeyRoutes from './routes/journey'
@@ -21,6 +23,7 @@ import symptomRoutes from './routes/symptoms'
 import wellnessRoutes from './routes/wellness'
 import whatsappRoutes from './routes/whatsapp'
 import { isWhatsAppConfigured } from './services/whatsapp'
+import { isFirebaseAdminConfigured } from './services/firebaseAdmin'
 
 export function createApp() {
   const app = express()
@@ -28,12 +31,23 @@ export function createApp() {
 
   const allowedOrigins = Array.from(
     new Set(
-      [env.FRONTEND_URL, process.env.RENDER_EXTERNAL_URL || '']
+      [
+        env.FRONTEND_URL,
+        process.env.RENDER_EXTERNAL_URL || '',
+        'https://localhost',
+        'http://localhost',
+        'capacitor://localhost',
+        'ionic://localhost',
+        'http://10.0.2.2:3000',
+      ]
         .flatMap((v) => v.split(','))
-        .map((v) => v.trim())
+        .map((v) => v.trim().replace(/\/+$/, ''))
         .filter(Boolean),
     ),
   )
+
+  const localOrMobileOriginRe =
+    /^(https?:\/\/(localhost|127\.0\.0\.1|10\.0\.2\.2|192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3})(:\d+)?|(capacitor|ionic):\/\/localhost)$/i
 
   app.use(
     helmet({
@@ -43,7 +57,14 @@ export function createApp() {
   )
   app.use(
     cors({
-      origin: allowedOrigins.length <= 1 ? allowedOrigins[0] || env.FRONTEND_URL : allowedOrigins,
+      origin(origin, callback) {
+        if (!origin) return callback(null, true)
+        const normalized = origin.trim().replace(/\/+$/, '')
+        if (allowedOrigins.includes(normalized) || localOrMobileOriginRe.test(normalized)) {
+          return callback(null, true)
+        }
+        return callback(new Error(`CORS origin not permitted: ${origin}`))
+      },
       credentials: true,
     }),
   )
@@ -62,15 +83,20 @@ export function createApp() {
     res.json({
       ok: true,
       service: 'healix-api',
+      port: env.PORT,
+      uptimeSeconds: Math.round(process.uptime()),
       dbConnected: isDbConnected(),
       geminiConfigured: Boolean(env.GEMINI_API_KEY),
       mapsConfigured: Boolean(env.GOOGLE_MAPS_SERVER_API_KEY),
       whatsappConfigured: isWhatsAppConfigured(),
+      firebaseConfigured: isFirebaseAdminConfigured(),
       youtubeConfigured: Boolean(env.YOUTUBE_API_KEY),
       timestamp: new Date().toISOString(),
     })
   })
 
+  app.use('/api/doctor-portal', doctorPortalRoutes)
+  app.use('/api/admin-portal', adminPortalRoutes)
   app.use('/api/auth', authRoutes)
   app.use('/api/profile', profileRoutes)
   app.use('/api/assistant', assistantRoutes)

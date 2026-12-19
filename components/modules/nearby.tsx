@@ -25,8 +25,9 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { Btn, Card, Chip, Modal, PageHeader, inputClass } from '@/components/healix/ui'
+import { Btn, Card, Chip, CollapsibleCard, Modal, PageHeader, Tabs, inputClass } from '@/components/healix/ui'
 import { ApiError, apiFetch } from '@/lib/api'
+import { getCurrentPositionUnified } from '@/lib/native'
 import { useApp } from '@/lib/store'
 import { cn } from '@/lib/utils'
 
@@ -153,7 +154,7 @@ export function Nearby() {
   const [manualQuery, setManualQuery] = useState(initialQueryParam || data?.profile.location || '')
   const [changingLocation, setChangingLocation] = useState(false)
   const [locationStatus, setLocationStatus] = useState<'idle' | 'detecting' | 'gps' | 'manual' | 'denied'>('idle')
-  const [coords, setCoords] = useState<{ lat: number; lng: number; label: string } | null>(null)
+  const [coords, setCoords] = useState<{ lat: number; lng: number; label: string; accuracy?: number; updatedAt?: string } | null>(null)
   const [places, setPlaces] = useState<NearbyPlace[]>([])
   const [directoryDoctors, setDirectoryDoctors] = useState<VerifiedDoctorSummary[]>([])
   const [selected, setSelected] = useState<NearbyPlace | null>(null)
@@ -165,6 +166,7 @@ export function Nearby() {
   const [sosActive, setSosActive] = useState(false)
   const [sosIssue, setSosIssue] = useState(ctxConcern || 'Medical Emergency / Ambulance Needed')
   const [sosNotes, setSosNotes] = useState('')
+  const [mobileCareView, setMobileCareView] = useState<'list' | 'map'>('list')
   const [doctorModalDoc, setDoctorModalDoc] = useState<{
     source: 'directory' | 'places'
     name: string
@@ -273,47 +275,47 @@ export function Nearby() {
   )
 
   const requestGps = useCallback(
-    (silentOnDeny = false) => {
-      if (!navigator.geolocation) {
-        setLocationStatus('denied')
-        if (!silentOnDeny) {
-          toast.error('Geolocation is not supported in this browser. Enter your city or PIN code instead.')
-        }
-        return
-      }
+    async (silentOnDeny = false) => {
       setLocationStatus('detecting')
       setLoading(true)
       setErrorMsg('')
-      navigator.geolocation.getCurrentPosition(
-        async (pos) => {
-          const lat = pos.coords.latitude
-          const lng = pos.coords.longitude
-          let label = 'Your current location'
-          try {
-            const rev = await apiFetch<{ label: string }>(`/api/nearby/reverse?lat=${lat}&lng=${lng}`)
-            if (rev.label) label = rev.label
-          } catch {
-            // Keep default label
-          }
-          const next = { lat, lng, label }
-          setCoords(next)
-          setLocationStatus('gps')
-          setChangingLocation(false)
-          fetchPlaces(next.lat, next.lng, type, label)
-        },
-        (geoErr) => {
-          setLoading(false)
-          setLocationStatus('denied')
-          if (!silentOnDeny) {
-            toast(
-              geoErr.code === geoErr.PERMISSION_DENIED
-                ? 'Location permission declined — enter your city or PIN code manually.'
-                : 'Unable to determine GPS position — enter your city or PIN code manually.',
-            )
-          }
-        },
-        { enableHighAccuracy: true, timeout: 10000 },
-      )
+      try {
+        const pos = await getCurrentPositionUnified({ enableHighAccuracy: true, timeout: 10000 })
+        const lat = pos.lat
+        const lng = pos.lng
+        let label = 'Your current location'
+        try {
+          const rev = await apiFetch<{ label: string }>(`/api/nearby/reverse?lat=${lat}&lng=${lng}`)
+          if (rev.label) label = rev.label
+        } catch {
+          // Keep default label
+        }
+        const next = {
+          lat,
+          lng,
+          label,
+          accuracy: typeof pos.accuracy === 'number' ? Math.round(pos.accuracy) : undefined,
+          updatedAt: new Date(pos.timestamp || Date.now()).toLocaleTimeString('en-IN', {
+            hour: '2-digit',
+            minute: '2-digit',
+          }),
+        }
+        setCoords(next)
+        setLocationStatus('gps')
+        setChangingLocation(false)
+        fetchPlaces(next.lat, next.lng, type, label)
+      } catch (err) {
+        setLoading(false)
+        setLocationStatus('denied')
+        const code = err instanceof Error ? err.message : ''
+        if (!silentOnDeny) {
+          toast(
+            code === 'PERMISSION_DENIED'
+              ? 'Location permission declined — enter your city or PIN code manually.'
+              : 'Unable to determine GPS position — enter your city or PIN code manually.',
+          )
+        }
+      }
     },
     [fetchPlaces, type],
   )
@@ -482,7 +484,7 @@ export function Nearby() {
   const activeCityHeading = coords?.label ? coords.label.split(',')[0]?.trim() : ''
 
   return (
-    <div className="flex flex-col gap-8">
+    <div className="flex w-full min-w-0 flex-col gap-4 sm:gap-8">
       <PageHeader
         eyebrow={t('nav.nearby')}
         title={t('near.title')}
@@ -491,7 +493,9 @@ export function Nearby() {
           <div className="flex flex-wrap gap-2">
             <Btn
               type="button"
+              size="sm"
               variant="coral"
+              className="sm:h-10 sm:px-5"
               onClick={() => {
                 setSosActive(true)
                 if (coords) {
@@ -503,11 +507,11 @@ export function Nearby() {
             >
               <Siren className="size-4 animate-pulse" /> {tr('Emergency SOS')}
             </Btn>
-            <a href="tel:112" className="inline-flex h-10 items-center gap-2 rounded-full border border-destructive/40 bg-destructive/10 px-4 text-sm font-medium text-destructive">
-              <Phone className="size-4" /> Emergency 112 / 108
+            <a href="tel:112" className="inline-flex h-8 items-center gap-1.5 rounded-full border border-destructive/40 bg-destructive/10 px-3 text-xs font-medium text-destructive sm:h-10 sm:gap-2 sm:px-4 sm:text-sm">
+              <Phone className="size-3.5 sm:size-4" /> 112 / 108
             </a>
-            <Link href="/doctors" className="inline-flex h-10 items-center gap-2 rounded-full border border-border bg-card px-4 text-sm font-medium text-foreground hover:border-primary/40">
-              Doctor directory
+            <Link href="/doctors" className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-card px-3 text-xs font-medium text-foreground hover:border-primary/40 sm:h-10 sm:gap-2 sm:px-4 sm:text-sm">
+              {tr('Doctors')}
             </Link>
           </div>
         }
@@ -516,28 +520,30 @@ export function Nearby() {
       {/* Emergency SOS & Ambulance Dispatch Section */}
       <Card
         className={cn(
-          'flex flex-col gap-4 border-2 transition-colors',
+          'flex flex-col gap-3 border-2 p-3.5 transition-colors sm:gap-4 sm:p-5',
           sosActive ? 'border-destructive bg-destructive/10' : 'border-destructive/25 bg-destructive/5',
         )}
       >
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-start gap-3">
-            <span className="flex size-11 shrink-0 items-center justify-center rounded-2xl bg-destructive text-destructive-foreground">
-              <Siren className={cn('size-5', sosActive && 'animate-bounce')} />
+        <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
+          <div className="flex min-w-0 flex-1 items-start gap-2.5 sm:gap-3">
+            <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-destructive text-destructive-foreground sm:size-11 sm:rounded-2xl">
+              <Siren className={cn('size-4 sm:size-5', sosActive && 'animate-bounce')} />
             </span>
-            <div>
-              <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-destructive">
-                {sosActive ? tr('SOS DISPATCH ACTIVE') : tr('Emergency SOS & Ambulance Dispatch')}
+            <div className="min-w-0 flex-1">
+              <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-destructive sm:text-[11px]">
+                {sosActive ? tr('SOS DISPATCH ACTIVE') : tr('Emergency SOS & Ambulance')}
               </p>
-              <h2 className="font-serif text-2xl text-foreground">
-                {tr('Share patient blood group, medical issue & live GPS emergently')}
+              <h2 className="break-words font-serif text-lg leading-snug text-foreground sm:text-2xl">
+                {tr('Share blood group & live GPS emergently')}
               </h2>
             </div>
           </div>
           {!sosActive ? (
             <Btn
               type="button"
+              size="sm"
               variant="coral"
+              className="sm:h-10 sm:px-5"
               onClick={() => {
                 setSosActive(true)
                 if (coords) {
@@ -546,7 +552,7 @@ export function Nearby() {
                 }
               }}
             >
-              <Siren className="size-4" /> {tr('Trigger Emergency SOS')}
+              <Siren className="size-4" /> {tr('Trigger SOS')}
             </Btn>
           ) : (
             <Btn type="button" variant="outline" size="sm" onClick={() => setSosActive(false)}>
@@ -555,7 +561,7 @@ export function Nearby() {
           )}
         </div>
 
-        <div className="flex flex-wrap gap-1.5">
+        <div className="flex w-full min-w-0 flex-wrap gap-1.5">
           {[
             'Medical Emergency / Ambulance Needed',
             'Chest Pain / Heart Emergency',
@@ -563,7 +569,12 @@ export function Nearby() {
             'Road Accident / Trauma',
             'Unconscious / Fainting / Stroke',
           ].map((preset) => (
-            <Chip key={preset} active={sosIssue === preset} onClick={() => setSosIssue(preset)}>
+            <Chip
+              key={preset}
+              active={sosIssue === preset}
+              onClick={() => setSosIssue(preset)}
+              className="h-auto min-h-8 rounded-full px-3 py-1.5 text-left text-xs leading-snug whitespace-normal break-words"
+            >
               {tr(preset)}
             </Chip>
           ))}
@@ -596,22 +607,22 @@ export function Nearby() {
 
           return (
             <div className="flex flex-col gap-4 rounded-2xl border border-destructive/30 bg-card p-4">
-              <div className="grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
-                <div className="rounded-xl bg-secondary/40 p-3">
+              <div className="grid w-full min-w-0 gap-2.5 text-xs sm:grid-cols-2 sm:gap-3 lg:grid-cols-4">
+                <div className="min-w-0 rounded-xl bg-secondary/40 p-3">
                   <p className="font-semibold uppercase text-muted-foreground">{tr('Blood Group')}</p>
-                  <p className="mt-0.5 text-base font-bold text-destructive">{data?.profile.bloodGroup || tr('Not recorded')}</p>
+                  <p className="mt-0.5 break-words text-base font-bold text-destructive">{data?.profile.bloodGroup || tr('Not recorded')}</p>
                 </div>
-                <div className="rounded-xl bg-secondary/40 p-3">
+                <div className="min-w-0 rounded-xl bg-secondary/40 p-3">
                   <p className="font-semibold uppercase text-muted-foreground">{tr('Allergies')}</p>
-                  <p className="mt-0.5 font-medium text-foreground">{data?.profile.allergies || tr('None recorded')}</p>
+                  <p className="mt-0.5 break-words font-medium text-foreground">{data?.profile.allergies || tr('None recorded')}</p>
                 </div>
-                <div className="rounded-xl bg-secondary/40 p-3">
+                <div className="min-w-0 rounded-xl bg-secondary/40 p-3">
                   <p className="font-semibold uppercase text-muted-foreground">{tr('Conditions')}</p>
-                  <p className="mt-0.5 font-medium text-foreground">{data?.profile.conditions || tr('None recorded')}</p>
+                  <p className="mt-0.5 break-words font-medium text-foreground">{data?.profile.conditions || tr('None recorded')}</p>
                 </div>
-                <div className="rounded-xl bg-secondary/40 p-3">
+                <div className="min-w-0 rounded-xl bg-secondary/40 p-3">
                   <p className="font-semibold uppercase text-muted-foreground">{tr('Nearest Hospital')}</p>
-                  <p className="mt-0.5 truncate font-medium text-primary">
+                  <p className="mt-0.5 break-words font-medium text-primary">
                     {nearestHospital ? `${nearestHospital.name} (${formatDistance(nearestHospital.distanceMeters)})` : tr('Detecting nearest facility...')}
                   </p>
                 </div>
@@ -624,47 +635,47 @@ export function Nearby() {
                 className={inputClass}
               />
 
-              <div className="flex flex-wrap gap-2">
+              <div className="flex w-full min-w-0 flex-wrap gap-2">
                 <a
                   href="tel:108"
-                  className="inline-flex h-10 items-center gap-2 rounded-full bg-destructive px-4 text-xs font-semibold text-destructive-foreground"
+                  className="inline-flex min-h-10 max-w-full items-center gap-2 rounded-full bg-destructive px-4 py-2 text-xs font-semibold text-destructive-foreground"
                 >
-                  <Phone className="size-3.5" /> {tr('Call Ambulance 108')}
+                  <Phone className="size-3.5 shrink-0" /> {tr('Call Ambulance 108')}
                 </a>
                 <a
                   href="tel:112"
-                  className="inline-flex h-10 items-center gap-2 rounded-full border border-destructive bg-card px-4 text-xs font-semibold text-destructive"
+                  className="inline-flex min-h-10 max-w-full items-center gap-2 rounded-full border border-destructive bg-card px-4 py-2 text-xs font-semibold text-destructive"
                 >
-                  <Phone className="size-3.5" /> {tr('Call Emergency 112')}
+                  <Phone className="size-3.5 shrink-0" /> {tr('Call Emergency 112')}
                 </a>
                 {nearestHospital?.phone && (
                   <a
                     href={`tel:${nearestHospital.phone}`}
-                    className="inline-flex h-10 items-center gap-2 rounded-full border border-primary/40 bg-secondary px-4 text-xs font-semibold text-primary"
+                    className="inline-flex min-h-10 max-w-full items-center gap-2 rounded-full border border-primary/40 bg-secondary px-4 py-2 text-xs font-semibold text-primary"
                   >
-                    <Phone className="size-3.5" /> {tr('Call Nearest Hospital')}
+                    <Phone className="size-3.5 shrink-0" /> {tr('Call Nearest Hospital')}
                   </a>
                 )}
                 {data?.profile.emergencyContactPhone && (
                   <a
                     href={`tel:${data.profile.emergencyContactPhone}`}
-                    className="inline-flex h-10 items-center gap-2 rounded-full border border-destructive/40 bg-card px-4 text-xs font-semibold text-destructive"
+                    className="inline-flex min-h-10 max-w-full items-center gap-2 rounded-full border border-destructive/40 bg-card px-4 py-2 text-xs font-semibold text-destructive"
                   >
-                    <Phone className="size-3.5" /> {tr('Call Family Contact')}
+                    <Phone className="size-3.5 shrink-0" /> {tr('Call Family Contact')}
                   </a>
                 )}
                 <a
                   href={`sms:${(nearestHospital?.phone || data?.profile.emergencyContactPhone || '').replace(/\s+/g, '')}?body=${encodeURIComponent(sosPacket)}`}
-                  className="inline-flex h-10 items-center gap-2 rounded-full border border-primary bg-primary px-4 text-xs font-semibold text-primary-foreground"
+                  className="inline-flex min-h-10 max-w-full items-center gap-2 rounded-full border border-primary bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground"
                 >
-                  <MessageCircle className="size-3.5" /> {tr('Send Emergency SMS (Blood Group & GPS)')}
+                  <MessageCircle className="size-3.5 shrink-0" /> <span>{tr('Send Emergency SMS (Blood Group & GPS)')}</span>
                 </a>
                 {data?.profile.emergencyContactPhone && (
                   <a
                     href={`sms:${data.profile.emergencyContactPhone.replace(/\s+/g, '')}?body=${encodeURIComponent(sosPacket)}`}
-                    className="inline-flex h-10 items-center gap-2 rounded-full border border-primary/40 bg-secondary px-4 text-xs font-semibold text-primary"
+                    className="inline-flex min-h-10 max-w-full items-center gap-2 rounded-full border border-primary/40 bg-secondary px-4 py-2 text-xs font-semibold text-primary"
                   >
-                    <MessageCircle className="size-3.5" /> {tr('SMS Family Contact')} ({data.profile.emergencyContactName || 'ICE'})
+                    <MessageCircle className="size-3.5 shrink-0" /> <span>{tr('SMS Family Contact')} ({data.profile.emergencyContactName || 'ICE'})</span>
                   </a>
                 )}
                 <a
@@ -675,18 +686,18 @@ export function Nearby() {
                   }
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex h-10 items-center gap-2 rounded-full border border-border bg-card px-4 text-xs font-semibold text-foreground"
+                  className="inline-flex min-h-10 max-w-full items-center gap-2 rounded-full border border-border bg-card px-4 py-2 text-xs font-semibold text-foreground"
                 >
-                  <MessageCircle className="size-3.5" /> {tr('WhatsApp Hospital')}
+                  <MessageCircle className="size-3.5 shrink-0" /> {tr('WhatsApp Hospital')}
                 </a>
                 {familyWaDigits && (
                   <a
                     href={`https://api.whatsapp.com/send?phone=${familyWaDigits}&text=${encodeURIComponent(sosPacket)}`}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex h-10 items-center gap-2 rounded-full border border-border bg-card px-4 text-xs font-semibold text-foreground"
+                    className="inline-flex min-h-10 max-w-full items-center gap-2 rounded-full border border-border bg-card px-4 py-2 text-xs font-semibold text-foreground"
                   >
-                    <MessageCircle className="size-3.5" /> {tr('WhatsApp Family')}
+                    <MessageCircle className="size-3.5 shrink-0" /> {tr('WhatsApp Family')}
                   </a>
                 )}
               </div>
@@ -772,7 +783,12 @@ export function Nearby() {
               <MapPin className="size-4 shrink-0 text-primary" />
               <span>
                 Active location: <strong className="text-primary">{coords.label}</strong>
-                {locationStatus === 'gps' && <span className="ml-2 rounded-full bg-card px-2 py-0.5 text-[11px] text-primary">GPS</span>}
+                {locationStatus === 'gps' && (
+                  <span className="ml-2 inline-flex flex-wrap items-center gap-1.5 rounded-full bg-card px-2 py-0.5 text-[11px] text-primary">
+                    GPS{typeof coords.accuracy === 'number' ? ` · ±${coords.accuracy}m` : ''}
+                    {coords.updatedAt ? ` · Updated ${coords.updatedAt}` : ''}
+                  </span>
+                )}
               </span>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -801,7 +817,7 @@ export function Nearby() {
             <Btn variant="secondary" onClick={() => requestGps(false)} disabled={loading}>
               <LocateFixed /> {locationStatus === 'detecting' ? 'Detecting location…' : t('near.useLocation')}
             </Btn>
-            <form onSubmit={searchManual} className="flex flex-1 gap-2 min-w-[240px]">
+            <form onSubmit={searchManual} className="flex w-full flex-col gap-2 sm:min-w-[240px] sm:flex-1 sm:flex-row">
               <div className="relative flex-1">
                 <Search className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
                 <input
@@ -823,11 +839,12 @@ export function Nearby() {
           </div>
         )}
 
-        <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1">
+        <div className="flex w-full min-w-0 flex-wrap gap-1.5 sm:gap-2">
           {SERVICE_TYPES.map((st) => (
             <Chip
               key={st}
               active={type === st}
+              className="min-h-8 px-3 py-1 text-xs"
               onClick={() => {
                 setType(st)
                 if (coords) void fetchPlaces(coords.lat, coords.lng, st, coords.label)
@@ -845,10 +862,22 @@ export function Nearby() {
         </Card>
       )}
 
-      <div className="grid gap-6 lg:grid-cols-[1.2fr_1fr]">
-        <Card className="flex min-h-[380px] flex-col overflow-hidden p-0 md:p-0">
+      <div className="lg:hidden">
+        <Tabs
+          tabs={[
+            { id: 'list', label: `${tr('Nearby List')} (${places.length})` },
+            { id: 'map', label: tr('Map View') },
+          ]}
+          value={mobileCareView}
+          onChange={setMobileCareView}
+          className="w-full"
+        />
+      </div>
+
+      <div className="grid min-w-0 gap-4 lg:grid-cols-[1.2fr_1fr] lg:gap-6">
+        <Card className={cn('flex min-h-[340px] min-w-0 flex-col overflow-hidden p-0 md:p-0 lg:min-h-[380px]', mobileCareView !== 'map' && 'hidden lg:flex')}>
           {coords && browserKey && !mapLoadError ? (
-            <div ref={mapContainerRef} className="h-[460px] w-full" aria-label="Interactive Google Map of nearby care" />
+            <div ref={mapContainerRef} className="h-[52dvh] min-h-[340px] max-h-[480px] w-full lg:h-[460px]" aria-label="Interactive Google Map of nearby care" />
           ) : (
             <div className="m-auto flex max-w-md flex-col items-center gap-3 p-8 text-center">
               <MapPin className="size-8 text-primary" />
@@ -870,7 +899,7 @@ export function Nearby() {
           )}
         </Card>
 
-        <div className="flex flex-col gap-3">
+        <div className={cn('flex min-w-0 flex-col gap-3', mobileCareView !== 'list' && 'hidden lg:flex')}>
           {selected && (
             <Card className="flex flex-col gap-3 border-primary/30 bg-secondary/30">
               <div className="flex items-start justify-between gap-2">
@@ -983,7 +1012,7 @@ export function Nearby() {
               {coords ? `No ${type.toLowerCase()} results found near ${coords.label}.` : 'Results will appear here after locating or searching an area.'}
             </Card>
           ) : (
-            <ul className="flex max-h-[340px] flex-col gap-2 overflow-y-auto pr-1">
+            <ul className="flex flex-col gap-2 lg:max-h-[340px] lg:overflow-y-auto lg:pr-1">
               {places.map((p) => (
                 <li key={p.id}>
                   <button
@@ -998,15 +1027,15 @@ export function Nearby() {
                     )}
                   >
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <p className="truncate font-medium text-foreground">{p.name}</p>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="break-words font-medium leading-snug text-foreground">{p.name}</p>
                         {p.verifiedDoctorsCount && p.verifiedDoctorsCount > 0 ? (
                           <span className="shrink-0 rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-semibold text-primary">
                             {p.verifiedDoctorsCount} verified
                           </span>
                         ) : null}
                       </div>
-                      <p className="truncate text-xs text-muted-foreground">{p.address}</p>
+                      <p className="mt-0.5 line-clamp-2 break-words text-xs text-muted-foreground">{p.address}</p>
                     </div>
                     <div className="flex shrink-0 flex-col items-end gap-0.5">
                       {p.distanceMeters !== undefined && (
@@ -1071,7 +1100,7 @@ export function Nearby() {
                 <div key={doc.id} className="flex flex-col gap-2 rounded-2xl border border-border bg-card p-4">
                   <div className="flex items-start gap-3">
                     <div className="relative size-12 shrink-0 overflow-hidden rounded-xl bg-secondary">
-                      <Image src={doc.image} alt={doc.name} fill sizes="48px" className="object-cover" />
+                      <Image src={doc.image} alt={doc.name} fill sizes="48px" className="object-cover object-top" />
                     </div>
                     <div className="min-w-0 flex-1">
                       <p className="truncate font-serif text-lg text-primary">{doc.name}</p>

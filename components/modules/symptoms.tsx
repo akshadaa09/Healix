@@ -20,7 +20,7 @@ import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { Body3D, type SelectedBodyPoint } from '@/components/healix/body-3d'
 import { FaceBodyScanner } from '@/components/modules/face-body-scanner'
-import { Btn, Card, Chip, Field, Modal, PageHeader, Tabs, inputClass } from '@/components/healix/ui'
+import { Btn, Card, Chip, CollapsibleCard, Field, Modal, PageHeader, Tabs, inputClass } from '@/components/healix/ui'
 import type { SymptomAssessmentItem } from '@/lib/health'
 import { useApp } from '@/lib/store'
 import {
@@ -54,6 +54,8 @@ export function Symptoms() {
   const [generating, setGenerating] = useState(false)
   const [activeReport, setActiveReport] = useState<SymptomAssessmentItem | null>(null)
   const [painPopupOpen, setPainPopupOpen] = useState(false)
+  const [mobileStep, setMobileStep] = useState<'body' | 'form'>('body')
+  const [partSheetRegion, setPartSheetRegion] = useState<{ region: BodyRegionId; pointLabel?: string } | null>(null)
 
   function getPractitionerRecommendation(input: {
     regions: string[]
@@ -201,6 +203,9 @@ export function Symptoms() {
         setSelectedPoints((pts) => pts.filter((p) => p.region !== id))
         return prev.filter((x) => x !== id)
       }
+      if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+        setPartSheetRegion({ region: id })
+      }
       return [...prev, id]
     })
   }
@@ -216,9 +221,14 @@ export function Symptoms() {
         }
         return currRegions.includes(point.region) ? currRegions : [...currRegions, point.region]
       })
-      if (!exists && point.suggestedSymptom) {
-        const s = point.suggestedSymptom
-        setSymptoms((curr) => (curr.includes(s) ? curr : [...curr, s]))
+      if (!exists) {
+        if (point.suggestedSymptom) {
+          const s = point.suggestedSymptom
+          setSymptoms((curr) => (curr.includes(s) ? curr : [...curr, s]))
+        }
+        if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+          setPartSheetRegion({ region: point.region, pointLabel: point.label })
+        }
       }
       return next
     })
@@ -540,18 +550,18 @@ export function Symptoms() {
   }
 
   return (
-    <div className="flex flex-col gap-8">
+    <div className="flex flex-col gap-4 sm:gap-7">
       <PageHeader eyebrow={t('nav.symptoms')} title={t('sym.title')} description={t('sym.subtitle')} />
 
       <Tabs
         tabs={[
           { id: 'check', label: t('nav.symptoms') },
-          { id: 'scanner', label: tr('AI Face & 3D Body Scanner') },
+          { id: 'scanner', label: tr('AI Face Scan') },
           { id: 'history', label: `${t('sym.history')} (${history.length})` },
         ]}
         value={tab}
         onChange={setTab}
-        className="self-start"
+        className="w-full sm:w-fit"
       />
 
       {(tab === 'check') && (() => {
@@ -563,25 +573,25 @@ export function Symptoms() {
           (!Number.isNaN(spo2Num) && spo2Num < 94)
         const hasAny = p.heartRate || p.pulseRate || p.bloodPressure || p.bloodSugar || p.oxygenSaturation || p.bodyTemperature || p.bloodGroup
         return (
-          <Card className={cn('flex flex-wrap items-center justify-between gap-3 py-3 text-xs', vitalWarn ? 'border-destructive/40 bg-destructive/5' : 'border-primary/20 bg-secondary/30')}>
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-              <span className="font-semibold text-primary">{tr('Recorded Body Vitals')}:</span>
+          <Card className={cn('no-scrollbar flex items-center justify-between gap-3 overflow-x-auto py-2.5 text-xs', vitalWarn ? 'border-destructive/40 bg-destructive/5' : 'border-primary/20 bg-secondary/30')}>
+            <div className="flex shrink-0 items-center gap-3 whitespace-nowrap lg:flex-wrap lg:whitespace-normal">
+              <span className="font-semibold text-primary">{tr('Vitals')}:</span>
               {hasAny ? (
                 <>
-                  {p.heartRate && <span>{tr('Heart Rate')}: <strong>{p.heartRate} bpm</strong></span>}
-                  {p.pulseRate && <span>{tr('Pulse')}: <strong>{p.pulseRate} bpm</strong></span>}
-                  {p.bloodPressure && <span>{tr('BP')}: <strong>{p.bloodPressure}</strong></span>}
-                  {p.oxygenSaturation && <span>{tr('SpO2')}: <strong>{p.oxygenSaturation}%</strong></span>}
-                  {p.bodyTemperature && <span>{tr('Temp')}: <strong>{p.bodyTemperature}°F</strong></span>}
-                  {p.bloodSugar && <span>{tr('Sugar')}: <strong>{p.bloodSugar}</strong></span>}
-                  {p.bloodGroup && <span>{tr('Blood')}: <strong>{p.bloodGroup}</strong></span>}
+                  {p.heartRate && <span>HR <strong>{p.heartRate} bpm</strong></span>}
+                  {p.pulseRate && <span>Pulse <strong>{p.pulseRate} bpm</strong></span>}
+                  {p.bloodPressure && <span>BP <strong>{p.bloodPressure}</strong></span>}
+                  {p.oxygenSaturation && <span>SpO2 <strong>{p.oxygenSaturation}%</strong></span>}
+                  {p.bodyTemperature && <span>Temp <strong>{p.bodyTemperature}°F</strong></span>}
+                  {p.bloodSugar && <span>Sugar <strong>{p.bloodSugar}</strong></span>}
+                  {p.bloodGroup && <span>{p.bloodGroup}</span>}
                 </>
               ) : (
-                <span className="text-muted-foreground">{tr('No vitals recorded yet — add Heart Rate, Pulse & BP in Profile for better symptom context.')}</span>
+                <span className="text-muted-foreground">{tr('No vitals logged yet')}</span>
               )}
             </div>
-            <Link href="/profile" className="font-medium text-primary hover:underline">
-              {tr('Update Vitals')}
+            <Link href="/profile" className="shrink-0 font-medium text-primary hover:underline">
+              {tr('Update')}
             </Link>
           </Card>
         )
@@ -592,50 +602,96 @@ export function Symptoms() {
           {activeReport ? (
             renderReport(activeReport)
           ) : (
-            <div className="grid gap-6 lg:grid-cols-[400px_1fr]">
-              {/* Real Interactive 3D Human Body Model */}
-              <Card className="flex flex-col gap-5 self-start">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex rounded-full bg-muted p-1">
-                    {(['front', 'back'] as const).map((v) => (
-                      <button
-                        key={v}
-                        type="button"
-                        onClick={() => setView(v)}
-                        className={cn(
-                          'cursor-pointer rounded-full px-3.5 py-1.5 text-xs font-medium transition',
-                          view === v ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground',
-                        )}
-                      >
-                        {v === 'front' ? t('sym.frontView') : t('sym.backView')}
-                      </button>
-                    ))}
-                  </div>
-                  {regions.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRegions([])
-                        setSelectedPoints([])
-                      }}
-                      className="cursor-pointer text-xs text-primary hover:underline"
-                    >
-                      {tr('Clear')} ({regions.length})
-                    </button>
+            <div className="flex flex-col gap-4 lg:grid lg:grid-cols-[minmax(380px,450px)_1fr] lg:gap-6">
+              {/* Mobile 2-Step Bar: Keep 3D Body & Questionnaire crisp without long vertical scrolling */}
+              <div className="flex items-center justify-between gap-2 rounded-2xl border border-border bg-card p-1.5 lg:hidden">
+                <button
+                  type="button"
+                  onClick={() => setMobileStep('body')}
+                  className={cn(
+                    'flex-1 cursor-pointer rounded-xl px-3 py-2 text-xs font-semibold transition',
+                    mobileStep === 'body' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground',
                   )}
-                </div>
+                >
+                  1. {tr('3D Body Map')} {regions.length > 0 ? `(${regions.length})` : ''}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMobileStep('form')}
+                  className={cn(
+                    'flex-1 cursor-pointer rounded-xl px-3 py-2 text-xs font-semibold transition',
+                    mobileStep === 'form' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground',
+                  )}
+                >
+                  2. {tr('Symptoms & Analyze')} {symptoms.length > 0 ? `(${symptoms.length})` : ''}
+                </button>
+              </div>
 
-                <Body3D
-                  view={view}
-                  selected={regions}
-                  selectedPoints={selectedPoints.map((p) => p.pointId)}
-                  trackedRegions={trackedRegions}
-                  onToggle={toggleRegion}
-                  onTogglePoint={handleTogglePoint}
-                />
+              {/* Real Interactive 3D Human Body Model */}
+              <div className={cn('flex w-full flex-col gap-3 self-start', mobileStep !== 'body' && 'hidden lg:flex')}>
+                <Card className="flex flex-col gap-3 p-3 sm:p-5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex rounded-full bg-muted p-1">
+                      {(['front', 'back'] as const).map((v) => (
+                        <button
+                          key={v}
+                          type="button"
+                          onClick={() => setView(v)}
+                          className={cn(
+                            'cursor-pointer rounded-full px-3.5 py-1.5 text-xs font-medium transition',
+                            view === v ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground',
+                          )}
+                        >
+                          {v === 'front' ? t('sym.frontView') : t('sym.backView')}
+                        </button>
+                      ))}
+                    </div>
+                    {regions.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRegions([])
+                          setSelectedPoints([])
+                        }}
+                        className="cursor-pointer text-xs font-medium text-primary hover:underline"
+                      >
+                        {tr('Clear')} ({regions.length})
+                      </button>
+                    )}
+                  </div>
 
-                <div className="flex flex-col gap-2">
-                  <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{tr('Or tap a region')}</p>
+                  <Body3D
+                    view={view}
+                    selected={regions}
+                    selectedPoints={selectedPoints.map((p) => p.pointId)}
+                    trackedRegions={trackedRegions}
+                    onToggle={toggleRegion}
+                    onTogglePoint={handleTogglePoint}
+                  />
+
+                  {/* Mobile Quick Action Bar right under 3D Body */}
+                  <div className="flex items-center justify-between gap-2 rounded-2xl border border-primary/20 bg-secondary/40 px-3 py-2 lg:hidden">
+                    <div className="min-w-0 flex-1 text-xs">
+                      {regions.length === 0 ? (
+                        <span className="text-muted-foreground">{tr('Tap any part on the 3D body')}</span>
+                      ) : (
+                        <span className="truncate block font-semibold text-primary">
+                          {regions.map((r) => tr(getRegionLabel(r))).join(', ')}
+                        </span>
+                      )}
+                    </div>
+                    <Btn size="sm" onClick={() => setMobileStep('form')}>
+                      {tr('Continue')} <ArrowRight className="size-3.5" />
+                    </Btn>
+                  </div>
+                </Card>
+
+                <CollapsibleCard
+                  title={tr('All Body Regions')}
+                  badge={<span className="rounded-full bg-secondary px-2 py-0.5 text-[10px] font-semibold text-primary">{regions.length}</span>}
+                  mobileCollapsed
+                  defaultOpen={false}
+                >
                   <div className="flex flex-wrap gap-1.5">
                     {BODY_REGIONS.map((r) => (
                       <Chip key={r.id} active={regions.includes(r.id)} onClick={() => toggleRegion(r.id)} className="h-8 px-3 text-xs">
@@ -643,11 +699,11 @@ export function Symptoms() {
                       </Chip>
                     ))}
                   </div>
-                </div>
-              </Card>
+                </CollapsibleCard>
+              </div>
 
               {/* Guided Symptom Questionnaire */}
-              <form onSubmit={submit} className="flex flex-col gap-6">
+              <form onSubmit={submit} className={cn('flex flex-col gap-5', mobileStep !== 'form' && 'hidden lg:flex')}>
                 <Card className="flex flex-col gap-5">
                   <div>
                     <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{t('sym.selectedRegions')}</p>
@@ -858,6 +914,86 @@ export function Symptoms() {
           )}
         </div>
       )}
+
+      {/* Interactive Mobile Selected Body-Part Bottom Sheet */}
+      {(() => {
+        const regionMeta = partSheetRegion ? BODY_REGIONS.find((r) => r.id === partSheetRegion.region) : null
+        return (
+          <Modal
+            open={Boolean(partSheetRegion && regionMeta)}
+            onClose={() => setPartSheetRegion(null)}
+            title={
+              partSheetRegion?.pointLabel
+                ? `${tr(partSheetRegion.pointLabel)} · ${tr(regionMeta?.label || '')}`
+                : tr(regionMeta?.label || '')
+            }
+            description={tr('Quick-select symptoms for this area or continue to full check.')}
+          >
+            {regionMeta && (
+              <div className="flex flex-col gap-4">
+                <div className="flex flex-wrap gap-1.5">
+                  {regionMeta.symptoms.map((s) => (
+                    <Chip key={s} active={symptoms.includes(s)} onClick={() => toggleItem(symptoms, setSymptoms, s)} className="h-8 px-3 text-xs">
+                      {tr(s)}
+                    </Chip>
+                  ))}
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    {tr('Pain / Discomfort Level')}
+                  </span>
+                  <div className="grid grid-cols-3 gap-2">
+                    {([
+                      { id: 'mild', label: 'Mild' },
+                      { id: 'moderate', label: 'Moderate' },
+                      { id: 'severe', label: 'Severe' },
+                    ] as const).map((lvl) => (
+                      <button
+                        key={lvl.id}
+                        type="button"
+                        onClick={() => {
+                          setSeverity(lvl.id)
+                          if (lvl.id === 'severe') {
+                            setPartSheetRegion(null)
+                            setPainPopupOpen(true)
+                          }
+                        }}
+                        className={cn(
+                          'cursor-pointer rounded-xl border py-2 text-xs font-semibold transition',
+                          severity === lvl.id
+                            ? lvl.id === 'severe'
+                              ? 'border-destructive bg-destructive text-white'
+                              : 'border-primary bg-primary text-primary-foreground'
+                            : 'border-border bg-card text-foreground',
+                        )}
+                      >
+                        {tr(lvl.label)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap justify-between gap-2 border-t border-border pt-3">
+                  <Btn type="button" variant="outline" size="sm" onClick={() => setPartSheetRegion(null)}>
+                    {tr('Select more parts')}
+                  </Btn>
+                  <Btn
+                    type="button"
+                    size="sm"
+                    onClick={() => {
+                      setPartSheetRegion(null)
+                      setMobileStep('form')
+                    }}
+                  >
+                    {tr('Continue to Symptoms')} ({symptoms.length}) <ArrowRight className="size-3.5" />
+                  </Btn>
+                </div>
+              </div>
+            )}
+          </Modal>
+        )
+      })()}
 
       {/* Extreme / Severe Pain Practitioner Recommendation Modal */}
       {(() => {

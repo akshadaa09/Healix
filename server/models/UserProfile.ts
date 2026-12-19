@@ -8,6 +8,9 @@ export interface IUserProfile extends Document {
   age: string
   gender: string
   phone: string
+  email?: string
+  address?: string
+  pinCode?: string
   location: string
   preferredLanguage:
     | 'en'
@@ -148,6 +151,9 @@ const UserProfileSchema = new Schema<IUserProfile>(
       default: '',
     },
     phone: { type: String, trim: true, maxlength: 30, default: '' },
+    email: { type: String, trim: true, lowercase: true, maxlength: 160, default: '' },
+    address: { type: String, trim: true, maxlength: 260, default: '' },
+    pinCode: { type: String, trim: true, maxlength: 12, default: '' },
     location: { type: String, trim: true, maxlength: 160, default: '' },
     preferredLanguage: {
       type: String,

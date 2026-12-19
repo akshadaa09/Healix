@@ -1,5 +1,18 @@
 'use client'
 
+import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
+
+type HealixTtsPlugin = {
+  speak(options: { text: string; lang?: string; rate?: number }): Promise<{ started: boolean; seq?: number }>
+  stop(): Promise<void>
+  addListener(
+    eventName: 'ttsDone',
+    listenerFunc: (info: { seq?: number; completed?: boolean }) => void,
+  ): Promise<PluginListenerHandle>
+}
+
+const HealixTts = registerPlugin<HealixTtsPlugin>('HealixTts')
+
 export type AlarmSoundId = 'soft-chime' | 'water-drop' | 'medical-beep' | 'morning-bell'
 
 export type AlarmSoundOption = {
@@ -166,9 +179,7 @@ export function stopAlarmSound(): void {
     }
     activeAudioEl = null
   }
-  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-    window.speechSynthesis.cancel()
-  }
+  stopSpeech()
 }
 
 function playFallbackWav(soundId: AlarmSoundId) {
@@ -203,29 +214,135 @@ export function pickSpeechVoice(speechLang: string): SpeechSynthesisVoice | null
   )
 }
 
+let speechSessionCounter = 0
+let activeSpeechOnEnd: (() => void) | null = null
+let activeNativeSeq: number | null = null
+let nativeTtsListenerRegistered = false
+
+function ensureNativeTtsDoneListener() {
+  if (nativeTtsListenerRegistered || typeof window === 'undefined' || !Capacitor.isNativePlatform()) return
+  nativeTtsListenerRegistered = true
+  void HealixTts.addListener('ttsDone', (info) => {
+    if (activeNativeSeq !== null && info?.seq !== undefined && info.seq !== activeNativeSeq) return
+    const cb = activeSpeechOnEnd
+    activeSpeechOnEnd = null
+    activeNativeSeq = null
+    cb?.()
+  }).catch(() => {
+    nativeTtsListenerRegistered = false
+  })
+}
+
+function splitSpeechChunks(text: string, maxLen = 220): string[] {
+  const clean = text.replace(/\s+/g, ' ').trim()
+  if (!clean) return []
+  if (clean.length <= maxLen) return [clean]
+
+  const sentences = clean.split(/(?<=[.!?।\n])\s+/)
+  const chunks: string[] = []
+  let current = ''
+  for (const s of sentences) {
+    if ((current ? `${current} ${s}` : s).length <= maxLen) {
+      current = current ? `${current} ${s}` : s
+    } else {
+      if (current) chunks.push(current)
+      if (s.length <= maxLen) {
+        current = s
+      } else {
+        for (let i = 0; i < s.length; i += maxLen) {
+          chunks.push(s.slice(i, i + maxLen).trim())
+        }
+        current = ''
+      }
+    }
+  }
+  if (current) chunks.push(current)
+  return chunks.filter(Boolean)
+}
+
 export function stopSpeech(): void {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return
-  try {
-    window.speechSynthesis.cancel()
-  } catch {
-    // ignore
+  speechSessionCounter += 1
+  activeSpeechOnEnd = null
+  activeNativeSeq = null
+  if (typeof window !== 'undefined' && Capacitor.isNativePlatform()) {
+    void HealixTts.stop().catch(() => {})
+  }
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    try {
+      window.speechSynthesis.cancel()
+    } catch {
+      // ignore
+    }
   }
 }
 
 export function speakOutLoud(text: string, speechLang = 'en-IN', onEnd?: () => void): boolean {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window) || !text.trim()) return false
+  if (typeof window === 'undefined') return false
+  const clean = text.replace(/\s+/g, ' ').trim()
+  if (!clean) return false
+
+  const isNative = Capacitor.isNativePlatform()
+  if (isNative) {
+    speechSessionCounter += 1
+    const mySession = speechSessionCounter
+    activeSpeechOnEnd = onEnd ?? null
+    ensureNativeTtsDoneListener()
+
+    void HealixTts.speak({ text: clean, lang: speechLang, rate: 0.94 })
+      .then((res) => {
+        if (mySession !== speechSessionCounter) return
+        if (!res?.started) {
+          const cb = activeSpeechOnEnd
+          activeSpeechOnEnd = null
+          cb?.()
+          return
+        }
+        if (typeof res.seq === 'number') {
+          activeNativeSeq = res.seq
+        }
+      })
+      .catch(() => {
+        if (mySession !== speechSessionCounter) return
+        const cb = activeSpeechOnEnd
+        activeSpeechOnEnd = null
+        cb?.()
+      })
+    return true
+  }
+
+  if (!('speechSynthesis' in window)) return false
   try {
+    speechSessionCounter += 1
+    const mySession = speechSessionCounter
+    activeSpeechOnEnd = onEnd ?? null
     window.speechSynthesis.cancel()
-    const u = new SpeechSynthesisUtterance(text)
-    u.lang = speechLang
+
+    const chunks = splitSpeechChunks(clean, 220)
     const voice = pickSpeechVoice(speechLang)
-    if (voice) u.voice = voice
-    u.rate = 0.94
-    if (onEnd) {
-      u.onend = onEnd
-      u.onerror = onEnd
+
+    const speakNext = (idx: number) => {
+      if (mySession !== speechSessionCounter) return
+      if (idx >= chunks.length) {
+        const cb = activeSpeechOnEnd
+        activeSpeechOnEnd = null
+        cb?.()
+        return
+      }
+      const u = new SpeechSynthesisUtterance(chunks[idx])
+      u.lang = speechLang
+      if (voice) u.voice = voice
+      u.rate = 0.94
+      u.onend = () => speakNext(idx + 1)
+      u.onerror = () => {
+        if (mySession !== speechSessionCounter) return
+        const cb = activeSpeechOnEnd
+        activeSpeechOnEnd = null
+        cb?.()
+      }
+      window.speechSynthesis.speak(u)
     }
-    window.speechSynthesis.speak(u)
+
+    speakNext(0)
     return true
   } catch {
     return false
@@ -263,7 +380,7 @@ export function playAlarmSound(
     }
   }
 
-  if (options?.speak && options.voiceText && 'speechSynthesis' in window) {
+  if (options?.speak && options.voiceText) {
     const speakTimer = window.setTimeout(() => {
       speakOutLoud(options.voiceText!, options.speechLang || 'en-IN')
     }, 850)

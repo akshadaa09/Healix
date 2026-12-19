@@ -12,6 +12,7 @@ export interface IMedicine extends Document {
   refillDate?: string
   remainingDoses?: number
   remindersEnabled: boolean
+  prescriptionId?: mongoose.Types.ObjectId
   active: boolean
   createdAt: Date
   updatedAt: Date
@@ -34,6 +35,7 @@ const MedicineSchema = new Schema<IMedicine>(
     refillDate: { type: String, match: /^\d{4}-\d{2}-\d{2}$/ },
     remainingDoses: { type: Number, min: 0, max: 500 },
     remindersEnabled: { type: Boolean, default: true },
+    prescriptionId: { type: Schema.Types.ObjectId, ref: 'PrescriptionDocument' },
     active: { type: Boolean, default: true },
   },
   { timestamps: true },
@@ -73,6 +75,20 @@ MedicineReminderSchema.index(
   { unique: true },
 )
 
+export interface IExtractedPrescriptionMedicine {
+  name: string
+  strength: string
+  dosage: string
+  frequency: string
+  timingSlots: Array<'morning' | 'afternoon' | 'evening' | 'bedtime'>
+  times: string[]
+  durationDays?: number | null
+  instructions: string
+  confidence: 'high' | 'uncertain'
+  uncertainFields: string[]
+  savedMedicineId?: mongoose.Types.ObjectId
+}
+
 export interface IPrescriptionDocument extends Document {
   userId: mongoose.Types.ObjectId
   originalName: string
@@ -81,8 +97,36 @@ export interface IPrescriptionDocument extends Document {
   sizeBytes: number
   category: 'prescription' | 'report'
   extractedText: string
+  doctorName?: string
+  prescriptionDate?: string
+  specialInstructions?: string
+  warnings?: string[]
+  scanStatus?: 'uploaded' | 'pending_review' | 'verified'
+  confirmedAt?: Date
+  extractedMedicines?: IExtractedPrescriptionMedicine[]
   uploadedAt: Date
 }
+
+const ExtractedPrescriptionMedicineSchema = new Schema<IExtractedPrescriptionMedicine>(
+  {
+    name: { type: String, trim: true, maxlength: 140, default: '' },
+    strength: { type: String, trim: true, maxlength: 80, default: '' },
+    dosage: { type: String, trim: true, maxlength: 140, default: '' },
+    frequency: { type: String, trim: true, maxlength: 80, default: '' },
+    timingSlots: {
+      type: [String],
+      enum: ['morning', 'afternoon', 'evening', 'bedtime'],
+      default: [],
+    },
+    times: { type: [String], default: [] },
+    durationDays: { type: Number, min: 1, max: 365, default: null },
+    instructions: { type: String, trim: true, maxlength: 300, default: '' },
+    confidence: { type: String, enum: ['high', 'uncertain'], default: 'uncertain' },
+    uncertainFields: { type: [String], default: [] },
+    savedMedicineId: { type: Schema.Types.ObjectId, ref: 'Medicine' },
+  },
+  { _id: false },
+)
 
 const PrescriptionDocumentSchema = new Schema<IPrescriptionDocument>(
   {
@@ -93,6 +137,13 @@ const PrescriptionDocumentSchema = new Schema<IPrescriptionDocument>(
     sizeBytes: { type: Number, required: true },
     category: { type: String, enum: ['prescription', 'report'], default: 'prescription' },
     extractedText: { type: String, default: '' },
+    doctorName: { type: String, trim: true, maxlength: 140, default: '' },
+    prescriptionDate: { type: String, trim: true, maxlength: 40, default: '' },
+    specialInstructions: { type: String, trim: true, maxlength: 500, default: '' },
+    warnings: { type: [String], default: [] },
+    scanStatus: { type: String, enum: ['uploaded', 'pending_review', 'verified'], default: 'uploaded' },
+    confirmedAt: { type: Date },
+    extractedMedicines: { type: [ExtractedPrescriptionMedicineSchema], default: [] },
     uploadedAt: { type: Date, default: Date.now },
   },
   {

@@ -2,29 +2,130 @@
 
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
-import { ArrowLeft, Bell, BellOff, Camera, Check, Clock, Download, FileText, Loader2, MessageCircle, Pencil, Phone, Plus, ShieldAlert, Trash2, Upload, Volume2, X } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, Bell, BellOff, Calendar, Camera, Check, Clock, Download, Eye, FileText, ImageIcon, Loader2, MessageCircle, Pencil, Phone, Plus, RefreshCw, ShieldAlert, Sparkles, Stethoscope, Trash2, Upload, Volume2, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { ProgressRing } from '@/components/healix/progress-ring'
-import { Btn, Card, Field, Modal, PageHeader, Tabs, inputClass } from '@/components/healix/ui'
+import { Btn, Card, CollapsibleCard, Field, Modal, PageHeader, Tabs, inputClass } from '@/components/healix/ui'
 import { ALARM_SOUNDS, ensureNotificationPermission, playAlarmSound, unlockAlarmAudio, type AlarmSoundId } from '@/lib/alarm'
 import { dispatchHealixAlarmTest } from '@/components/healix/alarm-runner'
-import { ApiError, apiFetch } from '@/lib/api'
-import { shiftDate, type Medicine } from '@/lib/health'
+import { ApiError, apiFetch, downloadApiFile, fetchApiFileBlobUrl, isNativeMobile } from '@/lib/api'
+import { shiftDate, type ExtractedPrescriptionMedicine, type Medicine, type PrescriptionItem, type PrescriptionTimingSlot } from '@/lib/health'
 import { getLangMeta } from '@/lib/i18n'
 import { dosesFor, formatTime } from '@/lib/medicines'
+import { capturePhotoAsFileUnified, requestNotificationPermissionUnified } from '@/lib/native'
 import { useApp } from '@/lib/store'
 import { cn } from '@/lib/utils'
+import { parseCalendarDate, validatePersonName } from '@/lib/validation'
 
 type ScannedCandidate = {
-  selected: boolean
+  include: boolean
   name: string
   strength: string
   dosage: string
   frequency: string
+  timingSlots: PrescriptionTimingSlot[]
+  times: string[]
+  durationDays: string
+  startDate: string
+  endDate: string
   instructions: string
-  time: string
+  remindersEnabled: boolean
   confidence: 'high' | 'uncertain'
+  uncertainFields: string[]
+  verifiedByUser: boolean
+}
+
+const TIMING_SLOTS: Array<{ id: PrescriptionTimingSlot; label: string; time: string }> = [
+  { id: 'morning', label: 'Morning', time: '08:00' },
+  { id: 'afternoon', label: 'Afternoon', time: '13:00' },
+  { id: 'evening', label: 'Evening', time: '18:00' },
+  { id: 'bedtime', label: 'Bedtime', time: '22:00' },
+]
+
+function slotDefaultsFromTimes(times: string[]): PrescriptionTimingSlot[] {
+  return TIMING_SLOTS.filter((s) => times.includes(s.time)).map((s) => s.id)
+}
+
+function addDurationDays(startDate: string, daysStr: string): string {
+  const n = Number(daysStr)
+  if (!Number.isFinite(n) || n < 1 || n > 365 || !/^\d{4}-\d{2}-\d{2}$/.test(startDate)) return ''
+  return shiftDate(startDate, Math.round(n) - 1)
+}
+
+async function inspectPrescriptionFile(
+  file: File,
+): Promise<{
+  ok: true
+  previewUrl: string
+  isPdf: boolean
+  qualityStatus: 'good' | 'warn'
+  qualityMessage: string
+} | { ok: false; error: string }> {
+  const lower = file.name.toLowerCase()
+  const extOk = /\.(pdf|png|jpe?g)$/.test(lower)
+  const mime = (file.type || '').toLowerCase()
+  const mimeOk = !mime || ['application/pdf', 'image/png', 'image/jpeg', 'image/jpg'].includes(mime)
+  if (!extOk || !mimeOk) {
+    return { ok: false, error: 'Unsupported format. Choose a JPG, JPEG, PNG, or PDF prescription file.' }
+  }
+  if (file.size < 64) {
+    return { ok: false, error: 'Selected file appears empty or corrupted.' }
+  }
+  if (file.size > 10 * 1024 * 1024) {
+    return { ok: false, error: 'File exceeds the 10 MB limit. Compress or retake the photo.' }
+  }
+
+  const isPdf = lower.endsWith('.pdf') || mime === 'application/pdf'
+  const previewUrl = URL.createObjectURL(file)
+  if (isPdf) {
+    return {
+      ok: true,
+      previewUrl,
+      isPdf: true,
+      qualityStatus: 'good',
+      qualityMessage: `PDF ready (${Math.max(1, Math.round(file.size / 1024))} KB)`,
+    }
+  }
+
+  return new Promise((resolve) => {
+    const img = new Image()
+    img.onload = () => {
+      const w = img.naturalWidth
+      const h = img.naturalHeight
+      if (w < 180 || h < 180) {
+        URL.revokeObjectURL(previewUrl)
+        resolve({
+          ok: false,
+          error: `Image is too small (${w}×${h}px). Please retake a clearer, closer photo of the prescription.`,
+        })
+        return
+      }
+      const kb = Math.max(1, Math.round(file.size / 1024))
+      if (w < 500 || h < 500 || file.size < 25 * 1024) {
+        resolve({
+          ok: true,
+          previewUrl,
+          isPdf: false,
+          qualityStatus: 'warn',
+          qualityMessage: `Low resolution (${w}×${h}px · ${kb} KB). Handwriting may be unclear — retake closer if needed.`,
+        })
+        return
+      }
+      resolve({
+        ok: true,
+        previewUrl,
+        isPdf: false,
+        qualityStatus: 'good',
+        qualityMessage: `Clear photo (${w}×${h}px · ${kb} KB)`,
+      })
+    }
+    img.onerror = () => {
+      URL.revokeObjectURL(previewUrl)
+      resolve({ ok: false, error: 'Unable to decode image file. Try another JPG or PNG.' })
+    }
+    img.src = previewUrl
+  })
 }
 
 const emptyForm = (today: string) => ({
@@ -49,6 +150,7 @@ export function Medicines() {
   const draftFrequency = (params.get('frequency') || '').trim()
   const draftTime = (params.get('time') || '').trim()
   const draftInstructions = (params.get('instructions') || '').trim()
+  const urlAction = (params.get('action') || '').trim()
   const { t, tr, lang, data, today, setDose, addMedicine, updateMedicine, removeMedicine, uploadDocument, deletePrescription, refreshMe, updateProfile } = useApp()
   const [tab, setTab] = useState<'schedule' | 'history' | 'cabinet'>('schedule')
   const [open, setOpen] = useState(false)
@@ -61,6 +163,7 @@ export function Medicines() {
   const [uploading, setUploading] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
   const scanRef = useRef<HTMLInputElement>(null)
+  const scanCameraRef = useRef<HTMLInputElement>(null)
   const notifiedKeys = useRef<Set<string>>(new Set())
   const careInitRef = useRef(false)
 
@@ -155,12 +258,59 @@ export function Medicines() {
     setOpen(true)
   }, [data, fromCare, fromAssistant, careProvider, draftName, draftDosage, draftFrequency, draftTime, draftInstructions, today])
 
-  // Scanner state (mandatory verification before saving)
-  const [scanning, setScanning] = useState(false)
+  // Scanner & Review state (upload preview + mandatory verification before saving)
   const [scanOpen, setScanOpen] = useState(false)
+  const [scanStep, setScanStep] = useState<'upload' | 'review'>('upload')
+  const [scanFile, setScanFile] = useState<File | null>(null)
+  const [scanPreviewUrl, setScanPreviewUrl] = useState('')
+  const [scanPreviewIsPdf, setScanPreviewIsPdf] = useState(false)
+  const [scanQuality, setScanQuality] = useState<{ status: 'good' | 'warn'; message: string } | null>(null)
+  const [scanUploadError, setScanUploadError] = useState('')
+  const [scanning, setScanning] = useState(false)
+  const [scanDocId, setScanDocId] = useState<string | null>(null)
+  const [scanDoctorName, setScanDoctorName] = useState('')
+  const [scanPrescriptionDate, setScanPrescriptionDate] = useState('')
+  const [scanSpecialInstructions, setScanSpecialInstructions] = useState('')
   const [scanCandidates, setScanCandidates] = useState<ScannedCandidate[]>([])
   const [scanWarnings, setScanWarnings] = useState<string[]>([])
+  const [patientConfirmed, setPatientConfirmed] = useState(false)
+  const [scanReviewError, setScanReviewError] = useState('')
   const [savingScan, setSavingScan] = useState(false)
+  const [showReviewPreview, setShowReviewPreview] = useState(true)
+
+  const urlActionRef = useRef('')
+  useEffect(() => {
+    if (!data || !urlAction) return
+    if (urlActionRef.current === urlAction) return
+    urlActionRef.current = urlAction
+    if (urlAction === 'scan') {
+      setTab('schedule')
+      setScanStep('upload')
+      setScanOpen(true)
+    } else if (urlAction === 'add') {
+      setTab('schedule')
+      setEditingId(null)
+      setForm(emptyForm(today))
+      setErrors({})
+      setOpen(true)
+    }
+  }, [data, urlAction, today])
+  const [viewPrescription, setViewPrescription] = useState<PrescriptionItem | null>(null)
+  const [historyPreviewUrl, setHistoryPreviewUrl] = useState('')
+  const [historyPreviewMime, setHistoryPreviewMime] = useState('')
+  const [historyPreviewLoading, setHistoryPreviewLoading] = useState(false)
+
+  useEffect(() => {
+    return () => {
+      if (scanPreviewUrl && scanPreviewUrl.startsWith('blob:')) URL.revokeObjectURL(scanPreviewUrl)
+    }
+  }, [scanPreviewUrl])
+
+  useEffect(() => {
+    return () => {
+      if (historyPreviewUrl && historyPreviewUrl.startsWith('blob:')) URL.revokeObjectURL(historyPreviewUrl)
+    }
+  }, [historyPreviewUrl])
 
   useEffect(() => {
     if (typeof window === 'undefined' || !('Notification' in window)) {
@@ -237,10 +387,14 @@ export function Medicines() {
   async function submit(e: React.FormEvent) {
     e.preventDefault()
     const errs: Record<string, string> = {}
-    if (form.name.trim().length < 2) errs.name = 'Enter the medicine name.'
+    if (form.name.trim().length < 2 || !/\p{L}/u.test(form.name)) errs.name = 'Enter a valid medicine name.'
     if (!form.dosage.trim()) errs.dosage = 'Enter the prescribed dose, e.g. 500 mg · 1 tablet.'
     if (form.times.some((x) => !/^\d{2}:\d{2}$/.test(x))) errs.times = 'Set a valid time for each dose.'
-    if (form.endDate && form.endDate < form.startDate) errs.endDate = 'End date cannot be before start date.'
+    if (!parseCalendarDate(form.startDate)) errs.startDate = 'Enter a valid start date.'
+    if (form.endDate) {
+      if (!parseCalendarDate(form.endDate)) errs.endDate = 'Enter a valid end date.'
+      else if (form.endDate < form.startDate) errs.endDate = 'End date cannot be before start date.'
+    }
     setErrors(errs)
     if (Object.keys(errs).length) return
 
@@ -273,110 +427,348 @@ export function Medicines() {
     const f = e.target.files?.[0]
     e.target.value = ''
     if (!f) return
-    if (!/\.(pdf|png|jpe?g)$/i.test(f.name)) return toast.error('Please upload a PDF, PNG or JPG')
-    if (f.size > 10 * 1024 * 1024) return toast.error('File is larger than 10 MB')
+    const check = await inspectPrescriptionFile(f)
+    if (!check.ok) return toast.error(check.error)
+    if (check.previewUrl.startsWith('blob:')) URL.revokeObjectURL(check.previewUrl)
     setUploading(true)
     const saved = await uploadDocument(f, 'prescription')
     setUploading(false)
     if (saved) toast.success('Prescription saved securely')
   }
 
+  function resetScannerModal() {
+    if (scanPreviewUrl && scanPreviewUrl.startsWith('blob:')) URL.revokeObjectURL(scanPreviewUrl)
+    setScanFile(null)
+    setScanPreviewUrl('')
+    setScanPreviewIsPdf(false)
+    setScanQuality(null)
+    setScanUploadError('')
+    setScanDocId(null)
+    setScanDoctorName('')
+    setScanPrescriptionDate('')
+    setScanSpecialInstructions('')
+    setScanCandidates([])
+    setScanWarnings([])
+    setPatientConfirmed(false)
+    setScanReviewError('')
+    setScanStep('upload')
+  }
+
+  function openPrescriptionScannerModal() {
+    resetScannerModal()
+    setScanOpen(true)
+  }
+
+  async function selectPrescriptionFileForPreview(f: File) {
+    setScanUploadError('')
+    const check = await inspectPrescriptionFile(f)
+    if (!check.ok) {
+      setScanUploadError(check.error)
+      return
+    }
+    if (scanPreviewUrl && scanPreviewUrl.startsWith('blob:')) URL.revokeObjectURL(scanPreviewUrl)
+    setScanFile(f)
+    setScanPreviewUrl(check.previewUrl)
+    setScanPreviewIsPdf(check.isPdf)
+    setScanQuality({ status: check.qualityStatus, message: check.qualityMessage })
+    setScanDocId(null)
+  }
+
   async function onScanFile(e: React.ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0]
     e.target.value = ''
     if (!f) return
-    if (!/\.(pdf|png|jpe?g)$/i.test(f.name)) return toast.error('Upload a PDF, PNG or JPG of the prescription or medicine strip.')
-    if (f.size > 10 * 1024 * 1024) return toast.error('File is larger than 10 MB')
+    await selectPrescriptionFileForPreview(f)
+  }
 
+  async function handleScannerCameraPick() {
+    if (isNativeMobile()) {
+      try {
+        const { file } = await capturePhotoAsFileUnified('prescription-scan.jpg', 'camera')
+        await selectPrescriptionFileForPreview(file)
+      } catch (err) {
+        if (err instanceof Error && /cancel/i.test(err.message)) return
+        toast.error(err instanceof Error ? err.message : 'Unable to capture photo')
+      }
+      return
+    }
+    scanCameraRef.current?.click()
+  }
+
+  async function handleScannerGalleryPick() {
+    scanRef.current?.click()
+  }
+
+  function mapExtractedToCandidates(items: ExtractedPrescriptionMedicine[]): ScannedCandidate[] {
+    return items.map((c) => {
+      const slots: PrescriptionTimingSlot[] = Array.isArray(c.timingSlots)
+        ? c.timingSlots
+        : slotDefaultsFromTimes(c.times || [])
+      const times =
+        Array.isArray(c.times) && c.times.length > 0
+          ? c.times
+          : slots.map((s) => TIMING_SLOTS.find((ts) => ts.id === s)?.time || '08:00')
+      const durStr = c.durationDays ? String(c.durationDays) : ''
+      const uncertainFields = Array.isArray(c.uncertainFields) ? c.uncertainFields : []
+      const isHigh = c.confidence === 'high' && uncertainFields.length === 0 && times.length > 0 && Boolean(c.dosage)
+      return {
+        include: true,
+        name: c.name || '',
+        strength: c.strength || '',
+        dosage: c.dosage || '',
+        frequency: c.frequency || 'Daily',
+        timingSlots: slots,
+        times,
+        durationDays: durStr,
+        startDate: today,
+        endDate: addDurationDays(today, durStr),
+        instructions: c.instructions || '',
+        remindersEnabled: isHigh,
+        confidence: c.confidence === 'high' ? 'high' : 'uncertain',
+        uncertainFields,
+        verifiedByUser: isHigh,
+      }
+    })
+  }
+
+  async function runAiScanOnSelectedFile() {
+    if (!scanFile) return
     setScanning(true)
+    setScanUploadError('')
     try {
       const fd = new FormData()
-      fd.append('file', f)
+      fd.append('file', scanFile)
       fd.append('lang', lang)
       const res = await apiFetch<{
-        candidates: Array<{
-          name: string
-          strength: string
-          dosage: string
-          frequency: string
-          instructions: string
-          confidence: 'high' | 'uncertain'
-        }>
+        document: PrescriptionItem
+        doctorName?: string
+        prescriptionDate?: string
+        specialInstructions?: string
+        candidates: ExtractedPrescriptionMedicine[]
         warnings: string[]
-      }>('/api/medicines/scan', { method: 'POST', body: fd })
+      }>('/api/medicines/scan', { method: 'POST', body: fd, timeoutMs: 45000 })
 
       await refreshMe()
-      setScanCandidates(
-        (res.candidates || []).map((c) => ({
-          ...c,
-          selected: true,
-          time: '08:00',
-        })),
-      )
+      setScanDocId(res.document.id)
+      setScanDoctorName(res.doctorName || '')
+      setScanPrescriptionDate(res.prescriptionDate || '')
+      setScanSpecialInstructions(res.specialInstructions || '')
+      setScanCandidates(mapExtractedToCandidates(res.candidates || []))
       setScanWarnings(res.warnings || [])
-      setScanOpen(true)
+      setPatientConfirmed(false)
+      setScanReviewError('')
+      setScanStep('review')
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : 'Could not scan prescription')
+      const msg = err instanceof ApiError ? err.message : 'Could not scan prescription'
+      setScanUploadError(msg)
+      toast.error(msg)
     } finally {
       setScanning(false)
     }
   }
 
+  async function openHistoryDetail(p: PrescriptionItem) {
+    setViewPrescription(p)
+    if (historyPreviewUrl && historyPreviewUrl.startsWith('blob:')) URL.revokeObjectURL(historyPreviewUrl)
+    setHistoryPreviewUrl('')
+    setHistoryPreviewMime(p.mimeType || '')
+    setHistoryPreviewLoading(true)
+    try {
+      const res = await fetchApiFileBlobUrl(`/api/medicines/prescriptions/${p.id}/file`)
+      setHistoryPreviewUrl(res.url)
+      setHistoryPreviewMime(res.mimeType)
+    } catch {
+      setHistoryPreviewUrl('')
+    } finally {
+      setHistoryPreviewLoading(false)
+    }
+  }
+
+  async function openSavedPrescriptionInReview(p: PrescriptionItem) {
+    setViewPrescription(null)
+    resetScannerModal()
+    setScanDocId(p.id)
+    setScanDoctorName(p.doctorName || '')
+    setScanPrescriptionDate(p.prescriptionDate || '')
+    setScanSpecialInstructions(p.specialInstructions || '')
+    setScanWarnings(p.warnings || [])
+    setScanCandidates(mapExtractedToCandidates(p.extractedMedicines || []))
+    setScanStep('review')
+    setScanOpen(true)
+    try {
+      const res = await fetchApiFileBlobUrl(`/api/medicines/prescriptions/${p.id}/file`)
+      setScanPreviewUrl(res.url)
+      setScanPreviewIsPdf(res.mimeType === 'application/pdf' || p.name.toLowerCase().endsWith('.pdf'))
+    } catch {
+      // ignore preview error if unavailable
+    }
+  }
+
+  function addBlankCandidateRow() {
+    setScanCandidates((list) => [
+      ...list,
+      {
+        include: true,
+        name: '',
+        strength: '',
+        dosage: '',
+        frequency: 'Daily',
+        timingSlots: ['morning'],
+        times: ['08:00'],
+        durationDays: '',
+        startDate: today,
+        endDate: '',
+        instructions: '',
+        remindersEnabled: true,
+        confidence: 'uncertain',
+        uncertainFields: ['name', 'dosage'],
+        verifiedByUser: true,
+      },
+    ])
+  }
+
   async function confirmScannedMedicines(e: React.FormEvent) {
     e.preventDefault()
-    const picked = scanCandidates.filter((c) => c.selected && c.name.trim())
-    if (picked.length === 0) return toast.error('Select at least one verified medicine to save.')
-    setSavingScan(true)
-    let savedCount = 0
-    for (const item of picked) {
-      const doseText = [item.strength, item.dosage].filter(Boolean).join(' · ') || 'As prescribed'
-      const ok = await addMedicine({
-        name: item.name.trim(),
-        dosage: doseText,
-        frequency: item.frequency || 'Daily',
-        times: [item.time || '08:00'],
-        instructions: item.instructions.trim(),
-        startDate: today,
-        remindersEnabled: true,
-      })
-      if (ok) savedCount++
+    setScanReviewError('')
+    if (!patientConfirmed) {
+      setScanReviewError('Tick the verification confirmation box after checking every field against your prescription.')
+      return
     }
-    setSavingScan(false)
-    if (savedCount > 0) {
-      toast.success(`Saved ${savedCount} verified medicine(s) to your cabinet`)
-      setScanOpen(false)
-      setScanCandidates([])
+    if (scanDoctorName.trim()) {
+      const dr = validatePersonName(scanDoctorName, { label: 'Doctor name', required: false, allowTitlePrefix: true })
+      if (!dr.ok) {
+        setScanReviewError(dr.error || 'Enter a valid doctor name.')
+        return
+      }
+    }
+    const picked = scanCandidates.filter((c) => c.include)
+    if (picked.length === 0) {
+      setScanReviewError('Select at least one medicine (or add a row) to save to your cabinet.')
+      return
+    }
+    for (const item of picked) {
+      if (item.name.trim().length < 2 || !/\p{L}/u.test(item.name)) {
+        setScanReviewError('Every selected medicine must have a valid name with letters.')
+        return
+      }
+      if (!item.strength.trim() && !item.dosage.trim()) {
+        setScanReviewError(`Enter the dosage or strength for "${item.name}".`)
+        return
+      }
+      if (item.times.length === 0 || item.times.some((tm) => !/^\d{2}:\d{2}$/.test(tm))) {
+        setScanReviewError(`Select at least one reminder timing for "${item.name}".`)
+        return
+      }
+      if (!parseCalendarDate(item.startDate)) {
+        setScanReviewError(`Enter a valid start date for "${item.name}".`)
+        return
+      }
+      if (item.endDate && (!parseCalendarDate(item.endDate) || item.endDate < item.startDate)) {
+        setScanReviewError(`End date cannot be earlier than start date for "${item.name}".`)
+        return
+      }
+    }
+
+    setSavingScan(true)
+    try {
+      if (scanDocId) {
+        const res = await apiFetch<{ savedMedicines: Medicine[] }>(
+          `/api/medicines/prescriptions/${scanDocId}/confirm`,
+          {
+            method: 'POST',
+            json: {
+              confirmed: true,
+              doctorName: scanDoctorName.trim(),
+              prescriptionDate: scanPrescriptionDate.trim(),
+              specialInstructions: scanSpecialInstructions.trim(),
+              medicines: scanCandidates.map((c) => ({
+                include: c.include,
+                name: c.name.trim(),
+                strength: c.strength.trim(),
+                dosage: c.dosage.trim(),
+                frequency: c.frequency || 'Daily',
+                timingSlots: c.timingSlots,
+                times: [...new Set(c.times)].sort(),
+                durationDays: c.durationDays ? Math.round(Number(c.durationDays)) : null,
+                startDate: c.startDate || today,
+                endDate: c.endDate || '',
+                instructions: c.instructions.trim(),
+                remindersEnabled: c.remindersEnabled,
+                confidence: c.confidence,
+                uncertainFields: c.uncertainFields,
+                verifiedByUser: true,
+              })),
+            },
+          },
+        )
+        await refreshMe()
+        toast.success(`Verified prescription & saved ${res.savedMedicines.length} medicine reminder(s)`)
+        setScanOpen(false)
+        resetScannerModal()
+        return
+      }
+
+      let savedCount = 0
+      for (const item of picked) {
+        const doseText = [item.strength, item.dosage].filter(Boolean).join(' · ')
+        const ok = await addMedicine({
+          name: item.name.trim(),
+          dosage: doseText,
+          frequency: item.frequency || 'Daily',
+          times: [...new Set(item.times)].sort(),
+          instructions: item.instructions.trim(),
+          startDate: item.startDate || today,
+          endDate: item.endDate || undefined,
+          remindersEnabled: item.remindersEnabled,
+        })
+        if (ok) savedCount++
+      }
+      if (savedCount > 0) {
+        toast.success(`Saved ${savedCount} verified medicine(s) to your cabinet`)
+        setScanOpen(false)
+        resetScannerModal()
+      }
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : 'Could not save verified prescription'
+      setScanReviewError(msg)
+      toast.error(msg)
+    } finally {
+      setSavingScan(false)
     }
   }
 
   async function enableBrowserNotifications() {
-    if (typeof window === 'undefined' || !('Notification' in window)) {
-      return toast.error('Browser notifications are not supported here.')
-    }
-    const perm = await Notification.requestPermission()
-    setNotifPerm(perm)
-    if (perm === 'granted') {
-      toast.success('Browser reminders enabled')
-      new Notification('Healix Reminders Active', { body: 'You will receive alerts when a medicine dose is due.' })
+    const granted = await requestNotificationPermissionUnified()
+    setNotifPerm(granted ? 'granted' : 'denied')
+    if (granted) {
+      toast.success('Reminders enabled')
+      if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+        try {
+          new Notification('Healix Reminders Active', { body: 'You will receive alerts when a medicine dose is due.' })
+        } catch {
+          // ignore on native Android WebView
+        }
+      }
     } else {
-      toast('Browser notification permission was not granted — in-app reminders remain active.')
+      toast('Notification permission was not granted — in-app reminders remain active.')
     }
   }
 
   return (
-    <div className="flex flex-col gap-8">
+    <div className="flex flex-col gap-4 sm:gap-8">
       <PageHeader
         eyebrow={t('nav.medicines')}
         title={t('med.title')}
         description="Every dose you log earns 5 wellness points. Scan prescriptions or medicine strips and verify every detail before saving."
         action={
           <div className="flex flex-wrap gap-2">
-            <input ref={scanRef} type="file" accept=".pdf,.png,.jpg,.jpeg" className="sr-only" onChange={onScanFile} tabIndex={-1} />
-            <Btn variant="secondary" disabled={scanning} onClick={() => scanRef.current?.click()}>
+            <input ref={scanRef} type="file" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" className="sr-only" onChange={onScanFile} tabIndex={-1} />
+            <input ref={scanCameraRef} type="file" accept="image/jpeg,image/png,image/jpg" capture="environment" className="sr-only" onChange={onScanFile} tabIndex={-1} />
+            <Btn variant="secondary" size="sm" disabled={scanning} onClick={openPrescriptionScannerModal} className="sm:h-10 sm:px-5">
               {scanning ? <Loader2 className="animate-spin" /> : <Camera />}
               {scanning ? 'Scanning…' : 'Scan prescription'}
             </Btn>
-            <Btn onClick={openAdd}>
+            <Btn size="sm" onClick={openAdd} className="sm:h-10 sm:px-5">
               <Plus /> {t('med.addBtn')}
             </Btn>
           </div>
@@ -503,7 +895,7 @@ export function Medicines() {
                 value={caregiverName}
                 onChange={(e) => setCaregiverName(e.target.value)}
                 placeholder={tr('Caregiver name')}
-                className={cn(inputClass, 'h-9 min-w-[150px] flex-1 text-xs')}
+                className={cn(inputClass, 'h-9 w-full text-xs sm:min-w-[150px] sm:flex-1')}
               />
               <input
                 type="tel"
@@ -518,7 +910,7 @@ export function Medicines() {
                   }
                 }}
                 placeholder={tr('Caregiver mobile number (e.g. +91 98765 43210)')}
-                className={cn(inputClass, 'h-9 min-w-[200px] flex-1 text-xs')}
+                className={cn(inputClass, 'h-9 w-full text-xs sm:min-w-[200px] sm:flex-1')}
               />
               <Btn
                 type="button"
@@ -560,22 +952,32 @@ export function Medicines() {
         )
       })()}
 
-      <div className="grid gap-4 md:grid-cols-3">
-        <Card className="flex items-center gap-5">
-          <ProgressRing value={doses.length ? taken / doses.length : 0} size={84} stroke={8} label="Today’s doses">
-            <span className="font-serif text-xl text-primary">{taken}/{doses.length}</span>
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 md:gap-4">
+        <Card className="flex items-center gap-3 sm:gap-5">
+          <ProgressRing value={doses.length ? taken / doses.length : 0} size={64} stroke={7} label="Today’s doses" className="shrink-0 sm:size-[84px]">
+            <span className="font-serif text-base text-primary sm:text-xl">{taken}/{doses.length}</span>
           </ProgressRing>
-          <div><p className="text-sm text-muted-foreground">Today</p><p className="font-medium text-foreground">doses taken</p></div>
+          <div className="min-w-0"><p className="text-xs text-muted-foreground sm:text-sm">Today</p><p className="truncate text-sm font-medium text-foreground">doses taken</p></div>
         </Card>
-        <Card className="flex items-center gap-5">
-          <ProgressRing value={adherence} size={84} stroke={8} color="var(--chart-3)" label="7-day adherence">
-            <span className="font-serif text-xl text-primary">{Math.round(adherence * 100)}%</span>
+        <Card className="flex items-center gap-3 sm:gap-5">
+          <ProgressRing value={adherence} size={64} stroke={7} color="var(--chart-3)" label="7-day adherence" className="shrink-0 sm:size-[84px]">
+            <span className="font-serif text-base text-primary sm:text-xl">{Math.round(adherence * 100)}%</span>
           </ProgressRing>
-          <div><p className="text-sm text-muted-foreground">Last 7 days</p><p className="font-medium text-foreground">logged as taken</p></div>
+          <div className="min-w-0"><p className="text-xs text-muted-foreground sm:text-sm">Last 7 days</p><p className="truncate text-sm font-medium text-foreground">adherence</p></div>
         </Card>
-        <Card className="flex flex-col justify-between gap-3">
+        <CollapsibleCard
+          title={tr('Medicine alarm & sound')}
+          badge={
+            <span className={cn('rounded-full px-2 py-0.5 text-[10px] font-semibold', medicineAlarmEnabled ? 'bg-secondary text-primary' : 'bg-muted text-muted-foreground')}>
+              {medicineAlarmEnabled ? tr('On') : tr('Paused')}
+            </span>
+          }
+          subtitle={medicineAlarmEnabled ? `${missed.length} ${tr('missed this week')}` : tr('Paused — no alarm sounds')}
+          mobileCollapsed
+          className="col-span-2 flex flex-col justify-between gap-3 md:col-span-1"
+        >
           <div className="flex items-center justify-between">
-            <p className="font-medium text-foreground">{tr('Medicine alarm & sound')}</p>
+            <p className="text-xs font-medium text-foreground">{tr('Enable medicine alarms')}</p>
             <button
               type="button"
               role="switch"
@@ -665,7 +1067,7 @@ export function Medicines() {
               </Btn>
             )}
           </div>
-        </Card>
+        </CollapsibleCard>
       </div>
 
       <Tabs
@@ -867,7 +1269,14 @@ export function Medicines() {
               {data.medicines.map((m) => (
                 <li key={m.id} className="flex items-start gap-3 py-3">
                   <div className="flex min-w-0 flex-1 flex-col">
-                    <span className="font-medium text-foreground">{m.name}</span>
+                    <span className="flex flex-wrap items-center gap-2 font-medium text-foreground">
+                      <span>{m.name}</span>
+                      {m.remindersEnabled === false && (
+                        <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+                          {tr('Paused')}
+                        </span>
+                      )}
+                    </span>
                     <span className="text-sm text-muted-foreground">
                       {m.dosage} · {m.frequency || 'Daily'} · {m.times.map(formatTime).join(', ')}
                     </span>
@@ -906,6 +1315,22 @@ export function Medicines() {
                         +10
                       </Btn>
                     )}
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const nextEnabled = m.remindersEnabled === false
+                        const ok = await updateMedicine(m.id, { remindersEnabled: nextEnabled })
+                        if (ok) toast.success(`${m.name}: ${nextEnabled ? tr('Reminders resumed') : tr('Reminders paused')}`)
+                      }}
+                      className={cn(
+                        'flex size-8 cursor-pointer items-center justify-center rounded-full hover:bg-muted',
+                        m.remindersEnabled === false ? 'text-muted-foreground hover:text-primary' : 'text-primary',
+                      )}
+                      aria-label={m.remindersEnabled === false ? `Resume reminders for ${m.name}` : `Pause reminders for ${m.name}`}
+                      title={m.remindersEnabled === false ? tr('Resume reminders') : tr('Pause reminders')}
+                    >
+                      {m.remindersEnabled === false ? <BellOff className="size-4" /> : <Bell className="size-4" />}
+                    </button>
                     <button type="button" onClick={() => openEdit(m)} className="flex size-8 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-primary" aria-label={`Edit ${m.name}`}>
                       <Pencil className="size-4" />
                     </button>
@@ -926,14 +1351,14 @@ export function Medicines() {
                   value={caregiverName}
                   onChange={(e) => setCaregiverName(e.target.value)}
                   placeholder={tr('Caregiver name')}
-                  className={cn(inputClass, 'h-9 min-w-[140px] flex-1 text-xs')}
+                  className={cn(inputClass, 'h-9 w-full text-xs sm:min-w-[140px] sm:flex-1')}
                 />
                 <input
                   type="tel"
                   value={caregiverPhone}
                   onChange={(e) => setCaregiverPhone(e.target.value)}
                   placeholder={tr('Caregiver mobile number')}
-                  className={cn(inputClass, 'h-9 min-w-[160px] flex-1 text-xs')}
+                  className={cn(inputClass, 'h-9 w-full text-xs sm:min-w-[160px] sm:flex-1')}
                 />
                 <Btn
                   type="button"
@@ -959,47 +1384,83 @@ export function Medicines() {
               <span className="text-xs text-muted-foreground">PDF, PNG or JPG · up to 10 MB · private storage</span>
             </button>
             <ul className="flex flex-col gap-2">
-              {data.prescriptions.map((p) => (
-                <li key={p.id} className="flex items-center gap-2 rounded-xl bg-secondary/40 px-3 py-2.5 text-sm">
-                  <FileText className="size-4 shrink-0 text-primary" />
-                  <span className="min-w-0 flex-1 truncate text-foreground">{p.name}</span>
-                  <span className="text-xs text-muted-foreground">{p.date}</span>
-                  <a
-                    href={`/api/medicines/prescriptions/${p.id}/download`}
-                    className="flex size-7 items-center justify-center rounded-full text-muted-foreground hover:bg-card hover:text-primary"
-                    aria-label={`Download ${p.name}`}
-                  >
-                    <Download className="size-3.5" />
-                  </a>
-                  <button
-                    type="button"
-                    onClick={async () => { await deletePrescription(p.id); toast('Document removed') }}
-                    className="flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-card hover:text-destructive"
-                    aria-label={`Delete ${p.name}`}
-                  >
-                    <Trash2 className="size-3.5" />
-                  </button>
-                </li>
-              ))}
+              {data.prescriptions.map((p) => {
+                const statusBadge =
+                  p.scanStatus === 'verified'
+                    ? { label: 'Verified', cls: 'bg-secondary text-primary' }
+                    : p.scanStatus === 'pending_review'
+                      ? { label: 'Needs review', cls: 'bg-amber-500/15 text-amber-800 dark:text-amber-200' }
+                      : { label: 'Saved', cls: 'bg-muted text-muted-foreground' }
+                const medCount = (p.extractedMedicines || []).length
+                return (
+                  <li key={p.id} className="flex flex-col gap-2 rounded-2xl border border-border/70 bg-secondary/35 p-3 text-sm">
+                    <div className="flex items-start gap-2.5">
+                      <FileText className="mt-0.5 size-4 shrink-0 text-primary" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="truncate font-medium text-foreground">{p.name}</span>
+                          <span className={cn('rounded-full px-2 py-0.5 text-[10px] font-semibold', statusBadge.cls)}>
+                            {tr(statusBadge.label)}
+                          </span>
+                        </div>
+                        <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
+                          <span>{tr('Scanned')}: {p.date}</span>
+                          {p.prescriptionDate && <span>{tr('Rx date')}: {p.prescriptionDate}</span>}
+                          {p.doctorName && <span>{p.doctorName}</span>}
+                          {medCount > 0 && <span>{medCount} {tr('medicine(s)')}</span>}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => void openHistoryDetail(p)}
+                          className="flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-card hover:text-primary"
+                          aria-label={`View ${p.name}`}
+                          title={tr('View prescription & extracted medicines')}
+                        >
+                          <Eye className="size-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void downloadApiFile(`/api/medicines/prescriptions/${p.id}/download`, p.name || 'prescription').catch((err) =>
+                              toast.error(err instanceof ApiError ? err.message : 'Unable to download document.'),
+                            )
+                          }}
+                          className="flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-card hover:text-primary"
+                          aria-label={`Download ${p.name}`}
+                          title={tr('Download original')}
+                        >
+                          <Download className="size-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => { await deletePrescription(p.id); toast('Document removed') }}
+                          className="flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-card hover:text-destructive"
+                          aria-label={`Delete ${p.name}`}
+                        >
+                          <Trash2 className="size-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </li>
+                )
+              })}
             </ul>
           </Card>
 
-          <Card className="flex flex-col gap-4">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h2 className="font-serif text-2xl text-primary">{tr('Interaction & Duplicate Check')}</h2>
-                <p className="text-xs text-muted-foreground">
-                  {tr('Checks active medicines for drug interactions, duplicate active ingredients, and allergy conflicts.')}
-                </p>
-              </div>
-              <ShieldAlert className="size-5 shrink-0 text-primary" />
-            </div>
+          <CollapsibleCard
+            title={tr('Interaction & Duplicate Check')}
+            subtitle={tr('Check active medicines for interactions & duplicate ingredients')}
+            icon={<ShieldAlert className="size-5 shrink-0 text-primary" />}
+            mobileCollapsed
+          >
             <div className="flex flex-wrap gap-2">
               <input
                 value={interactionCandidate}
                 onChange={(e) => setInteractionCandidate(e.target.value)}
                 placeholder={tr('Optional: new medicine to check (e.g. Ibuprofen)')}
-                className={cn(inputClass, 'min-w-[200px] flex-1')}
+                className={cn(inputClass, 'w-full sm:min-w-[200px] sm:flex-1')}
               />
               <Btn type="button" size="sm" disabled={interactionBusy} onClick={runInteractionCheck}>
                 {interactionBusy && <Loader2 className="size-3.5 animate-spin" />}
@@ -1027,15 +1488,13 @@ export function Medicines() {
                 ))}
               </div>
             )}
-          </Card>
+          </CollapsibleCard>
 
-          <Card className="flex flex-col gap-4">
-            <div>
-              <h2 className="font-serif text-2xl text-primary">{tr('Side-Effect Journal')}</h2>
-              <p className="text-xs text-muted-foreground">
-                {tr('Log any side effects — entries automatically appear in your Profile Health History.')}
-              </p>
-            </div>
+          <CollapsibleCard
+            title={tr('Side-Effect Journal')}
+            subtitle={tr('Log any side effects into your Profile Health History')}
+            mobileCollapsed
+          >
             <form onSubmit={logSideEffect} className="flex flex-col gap-3">
               <div className="grid gap-2 sm:grid-cols-2">
                 <input
@@ -1085,7 +1544,7 @@ export function Medicines() {
                 </ul>
               )
             })()}
-          </Card>
+          </CollapsibleCard>
         </div>
       )}
 
@@ -1156,6 +1615,33 @@ export function Medicines() {
           </div>
           <fieldset className="flex flex-col gap-2">
             <legend className="mb-2 text-sm font-medium text-foreground">{t('med.timesLabel')}</legend>
+            <div className="mb-1 flex flex-wrap gap-1.5">
+              {TIMING_SLOTS.map((slot) => {
+                const active = form.times.includes(slot.time)
+                return (
+                  <button
+                    key={slot.id}
+                    type="button"
+                    onClick={() =>
+                      setForm((f) => {
+                        const next = active
+                          ? f.times.length > 1
+                            ? f.times.filter((x) => x !== slot.time)
+                            : f.times
+                          : [...new Set([...f.times, slot.time])].slice(0, 4).sort()
+                        return { ...f, times: next }
+                      })
+                    }
+                    className={cn(
+                      'rounded-full border px-2.5 py-1 text-xs font-medium transition',
+                      active ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-card text-foreground hover:border-primary/40',
+                    )}
+                  >
+                    {tr(slot.label)} · {formatTime(slot.time)}
+                  </button>
+                )
+              })}
+            </div>
             {form.times.map((time, i) => (
               <div key={i} className="flex items-center gap-2">
                 <input type="time" value={time} aria-label={`Dose ${i + 1} time`} onChange={(e) => setForm((f) => ({ ...f, times: f.times.map((x, j) => (j === i ? e.target.value : x)) }))} className={inputClass} />
@@ -1179,125 +1665,700 @@ export function Medicines() {
         </form>
       </Modal>
 
-      {/* Mandatory Verification Modal for Scanned Prescriptions / Strips */}
+      {/* AI Prescription Scanner & Mandatory Review Modal */}
       <Modal
         open={scanOpen}
-        onClose={() => setScanOpen(false)}
-        title="Verify extracted medicines"
-        description="Carefully review every name, strength, and dosage against your physical prescription before saving."
+        onClose={() => {
+          setScanOpen(false)
+          resetScannerModal()
+        }}
+        title={scanStep === 'upload' ? 'AI Prescription Scanner' : 'Review & Verify Prescription'}
+        description={
+          scanStep === 'upload'
+            ? 'Capture a clear photo or upload a JPG, PNG, or PDF prescription for AI extraction.'
+            : 'Check every extracted medicine, dosage, schedule, and date against your original prescription before activating reminders.'
+        }
         wide
       >
-        <form onSubmit={confirmScannedMedicines} className="flex flex-col gap-4">
-          {scanWarnings.length > 0 && (
-            <div className="rounded-2xl border border-accent bg-accent/15 p-3 text-xs text-accent-foreground">
-              <p className="font-semibold">Please check carefully:</p>
-              <ul className="mt-1 list-disc pl-4">
-                {scanWarnings.map((w) => (
-                  <li key={w}>{w}</li>
-                ))}
-              </ul>
+        {scanStep === 'upload' ? (
+          <div className="flex flex-col gap-4">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => void handleScannerCameraPick()}
+                className="flex cursor-pointer items-center gap-3 rounded-2xl border border-border bg-card p-4 text-left transition hover:border-primary/50 hover:bg-secondary/35"
+              >
+                <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-secondary text-primary">
+                  <Camera className="size-5" />
+                </span>
+                <div>
+                  <p className="text-sm font-semibold text-foreground">{tr('Take Photo')}</p>
+                  <p className="text-xs text-muted-foreground">{tr('Use camera to photograph prescription')}</p>
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleScannerGalleryPick()}
+                className="flex cursor-pointer items-center gap-3 rounded-2xl border border-border bg-card p-4 text-left transition hover:border-primary/50 hover:bg-secondary/35"
+              >
+                <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-secondary text-primary">
+                  <Upload className="size-5" />
+                </span>
+                <div>
+                  <p className="text-sm font-semibold text-foreground">{tr('Gallery or PDF')}</p>
+                  <p className="text-xs text-muted-foreground">{tr('JPG, JPEG, PNG or PDF · up to 10 MB')}</p>
+                </div>
+              </button>
             </div>
-          )}
 
-          {scanCandidates.length === 0 ? (
-            <p className="py-6 text-center text-sm text-muted-foreground">
-              No medicines could be clearly read from this file. Please add them manually from your prescription.
-            </p>
-          ) : (
-            <div className="flex flex-col gap-3">
-              {scanCandidates.map((c, idx) => (
-                <div key={idx} className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="flex cursor-pointer items-center gap-2 text-sm font-medium text-foreground">
-                      <input
-                        type="checkbox"
-                        checked={c.selected}
-                        onChange={(e) =>
-                          setScanCandidates((list) =>
-                            list.map((x, i) => (i === idx ? { ...x, selected: e.target.checked } : x)),
-                          )
-                        }
-                        className="size-4 accent-[var(--primary)]"
-                      />
-                      Include in cabinet
-                    </label>
+            {scanUploadError && (
+              <div className="flex items-start gap-2 rounded-2xl border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive">
+                <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+                <span>{scanUploadError}</span>
+              </div>
+            )}
+
+            {scanFile ? (
+              <div className="flex flex-col gap-3 rounded-2xl border border-border bg-secondary/25 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    {scanPreviewIsPdf ? (
+                      <FileText className="size-4 shrink-0 text-primary" />
+                    ) : (
+                      <ImageIcon className="size-4 shrink-0 text-primary" />
+                    )}
+                    <span className="truncate text-sm font-medium text-foreground">{scanFile.name}</span>
+                  </div>
+                  {scanQuality && (
                     <span
                       className={cn(
                         'rounded-full px-2.5 py-0.5 text-[11px] font-medium',
-                        c.confidence === 'high' ? 'bg-secondary text-primary' : 'bg-accent/30 text-accent-foreground',
+                        scanQuality.status === 'good'
+                          ? 'bg-secondary text-primary'
+                          : 'bg-amber-500/15 text-amber-800 dark:text-amber-200',
                       )}
                     >
-                      {c.confidence === 'high' ? 'Readable' : 'Uncertain — please verify'}
+                      {scanQuality.message}
                     </span>
-                  </div>
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    <input
-                      value={c.name}
-                      onChange={(e) =>
-                        setScanCandidates((list) =>
-                          list.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x)),
-                        )
-                      }
-                      placeholder="Medicine name"
-                      className={inputClass}
-                    />
-                    <input
-                      value={c.strength}
-                      onChange={(e) =>
-                        setScanCandidates((list) =>
-                          list.map((x, i) => (i === idx ? { ...x, strength: e.target.value } : x)),
-                        )
-                      }
-                      placeholder="Strength (e.g. 500 mg)"
-                      className={inputClass}
-                    />
-                    <input
-                      value={c.dosage}
-                      onChange={(e) =>
-                        setScanCandidates((list) =>
-                          list.map((x, i) => (i === idx ? { ...x, dosage: e.target.value } : x)),
-                        )
-                      }
-                      placeholder="Dosage (e.g. 1 tablet)"
-                      className={inputClass}
-                    />
-                    <input
-                      type="time"
-                      value={c.time}
-                      onChange={(e) =>
-                        setScanCandidates((list) =>
-                          list.map((x, i) => (i === idx ? { ...x, time: e.target.value } : x)),
-                        )
-                      }
-                      className={inputClass}
-                    />
-                  </div>
-                  <input
-                    value={c.instructions}
-                    onChange={(e) =>
-                      setScanCandidates((list) =>
-                        list.map((x, i) => (i === idx ? { ...x, instructions: e.target.value } : x)),
-                      )
-                    }
-                    placeholder="Instructions (e.g. After food)"
-                    className={inputClass}
-                  />
+                  )}
                 </div>
-              ))}
-            </div>
-          )}
 
-          <div className="flex justify-end gap-2">
-            <Btn variant="ghost" onClick={() => setScanOpen(false)}>
-              {t('common.cancel')}
-            </Btn>
-            {scanCandidates.length > 0 && (
-              <Btn type="submit" disabled={savingScan}>
-                {savingScan ? 'Saving…' : 'Confirm & save to cabinet'}
-              </Btn>
+                {scanPreviewUrl && (
+                  <div className="overflow-hidden rounded-xl border border-border bg-card">
+                    {scanPreviewIsPdf ? (
+                      <object
+                        data={scanPreviewUrl}
+                        type="application/pdf"
+                        className="h-64 w-full"
+                        aria-label="Prescription PDF preview"
+                      >
+                        <div className="flex flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground">
+                          <FileText className="size-8 text-primary" />
+                          <p>{scanFile.name}</p>
+                        </div>
+                      </object>
+                    ) : (
+                      <img
+                        src={scanPreviewUrl}
+                        alt="Uploaded prescription preview"
+                        className="mx-auto max-h-72 w-full object-contain"
+                      />
+                    )}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap gap-2">
+                    <Btn type="button" variant="outline" size="sm" onClick={() => void handleScannerCameraPick()}>
+                      <RefreshCw className="size-3.5" /> {tr('Retake')}
+                    </Btn>
+                    <Btn type="button" variant="outline" size="sm" onClick={() => void handleScannerGalleryPick()}>
+                      <Upload className="size-3.5" /> {tr('Replace file')}
+                    </Btn>
+                  </div>
+                  <Btn type="button" disabled={scanning} onClick={() => void runAiScanOnSelectedFile()}>
+                    {scanning ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
+                    {scanning ? tr('Reading prescription…') : tr('Scan with AI')}
+                  </Btn>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-2xl border border-dashed border-border bg-secondary/20 p-6 text-center text-xs text-muted-foreground">
+                {tr('Capture or choose a prescription image/PDF to preview quality before AI reading.')}
+              </div>
             )}
+
+            <div className="flex justify-end">
+              <Btn
+                type="button"
+                variant="ghost"
+                onClick={() => {
+                  setScanOpen(false)
+                  resetScannerModal()
+                }}
+              >
+                {t('common.cancel')}
+              </Btn>
+            </div>
           </div>
-        </form>
+        ) : (
+          <form onSubmit={confirmScannedMedicines} className="flex flex-col gap-4">
+            {scanPreviewUrl && (
+              <div className="rounded-2xl border border-border bg-secondary/20 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-foreground">{tr('Uploaded Prescription Preview')}</span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowReviewPreview((v) => !v)}
+                      className="cursor-pointer text-xs font-medium text-primary hover:underline"
+                    >
+                      {showReviewPreview ? tr('Hide preview') : tr('Show preview')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setScanStep('upload')
+                        setScanReviewError('')
+                      }}
+                      className="cursor-pointer text-xs font-medium text-muted-foreground hover:text-primary"
+                    >
+                      {tr('Retake / Replace')}
+                    </button>
+                  </div>
+                </div>
+                {showReviewPreview && (
+                  <div className="mt-2 overflow-hidden rounded-xl border border-border bg-card">
+                    {scanPreviewIsPdf ? (
+                      <object data={scanPreviewUrl} type="application/pdf" className="h-44 w-full">
+                        <p className="p-3 text-center text-xs text-muted-foreground">{scanFile?.name || 'PDF document'}</p>
+                      </object>
+                    ) : (
+                      <img src={scanPreviewUrl} alt="Prescription preview" className="mx-auto max-h-52 w-full object-contain" />
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {scanWarnings.length > 0 && (
+              <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-foreground">
+                <p className="font-semibold">{tr('Please check carefully')}:</p>
+                <ul className="mt-1 list-disc pl-4">
+                  {scanWarnings.map((w, i) => (
+                    <li key={i}>{w}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <div className="grid gap-3 rounded-2xl border border-border bg-card p-3.5 sm:grid-cols-2">
+              <label className="flex flex-col gap-1 text-xs">
+                <span className="flex items-center gap-1.5 font-medium text-muted-foreground">
+                  <Stethoscope className="size-3.5" /> {tr('Doctor name (optional)')}
+                </span>
+                <input
+                  value={scanDoctorName}
+                  onChange={(e) => setScanDoctorName(e.target.value)}
+                  placeholder="Dr. ..."
+                  className={inputClass}
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-xs">
+                <span className="flex items-center gap-1.5 font-medium text-muted-foreground">
+                  <Calendar className="size-3.5" /> {tr('Prescription date (optional)')}
+                </span>
+                <input
+                  value={scanPrescriptionDate}
+                  onChange={(e) => setScanPrescriptionDate(e.target.value)}
+                  placeholder="YYYY-MM-DD"
+                  className={inputClass}
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-xs sm:col-span-2">
+                <span className="font-medium text-muted-foreground">{tr('Special instructions (optional)')}</span>
+                <input
+                  value={scanSpecialInstructions}
+                  onChange={(e) => setScanSpecialInstructions(e.target.value)}
+                  placeholder="Dietary notes, follow-up date, or lab instructions printed on prescription"
+                  className={inputClass}
+                />
+              </label>
+            </div>
+
+            {scanCandidates.length === 0 ? (
+              <div className="flex flex-col items-center gap-3 rounded-2xl border border-dashed border-border p-6 text-center">
+                <p className="text-sm text-muted-foreground">
+                  {tr('No medicines could be clearly read from this file. Add them manually while looking at the preview, or retake a clearer photo.')}
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <Btn type="button" size="sm" variant="outline" onClick={addBlankCandidateRow}>
+                    <Plus className="size-3.5" /> {tr('Add medicine manually')}
+                  </Btn>
+                  <Btn type="button" size="sm" variant="ghost" onClick={() => setScanStep('upload')}>
+                    <RefreshCw className="size-3.5" /> {tr('Retake / Replace')}
+                  </Btn>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-3">
+                {scanCandidates.map((c, idx) => {
+                  const isUncertainField = (key: string) =>
+                    c.uncertainFields.includes(key) ||
+                    (key === 'strength' && !c.strength.trim()) ||
+                    (key === 'dosage' && !c.dosage.trim()) ||
+                    (key === 'timing' && c.times.length === 0)
+
+                  return (
+                    <div
+                      key={idx}
+                      className={cn(
+                        'flex flex-col gap-3 rounded-2xl border bg-card p-4',
+                        c.confidence === 'uncertain' && !c.verifiedByUser
+                          ? 'border-amber-500/60 bg-amber-500/5'
+                          : 'border-border',
+                      )}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="flex cursor-pointer items-center gap-2 text-sm font-medium text-foreground">
+                          <input
+                            type="checkbox"
+                            checked={c.include}
+                            onChange={(e) =>
+                              setScanCandidates((list) =>
+                                list.map((x, i) => (i === idx ? { ...x, include: e.target.checked } : x)),
+                              )
+                            }
+                            className="size-4 accent-[var(--primary)]"
+                          />
+                          {tr('Include medicine')}
+                        </label>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={cn(
+                              'rounded-full px-2.5 py-0.5 text-[11px] font-medium',
+                              c.confidence === 'high' || c.verifiedByUser
+                                ? 'bg-secondary text-primary'
+                                : 'bg-amber-500/20 text-amber-800 dark:text-amber-200',
+                            )}
+                          >
+                            {c.confidence === 'high'
+                              ? 'Readable'
+                              : c.verifiedByUser
+                                ? 'Edited / Verified'
+                                : `Uncertain${c.uncertainFields.length ? ` (${c.uncertainFields.join(', ')})` : ''} — verify`}
+                          </span>
+                          <label className="flex cursor-pointer items-center gap-1.5 rounded-full border border-border px-2.5 py-0.5 text-[11px] font-medium text-foreground">
+                            <input
+                              type="checkbox"
+                              checked={c.remindersEnabled}
+                              onChange={(e) =>
+                                setScanCandidates((list) =>
+                                  list.map((x, i) => (i === idx ? { ...x, remindersEnabled: e.target.checked } : x)),
+                                )
+                              }
+                              className="size-3.5 accent-[var(--primary)]"
+                            />
+                            {tr('Reminders')}
+                          </label>
+                        </div>
+                      </div>
+
+                      <div className="grid gap-2.5 sm:grid-cols-2">
+                        <label className="flex flex-col gap-1 text-xs">
+                          <span className="font-medium text-muted-foreground">{tr('Medicine name')}</span>
+                          <input
+                            value={c.name}
+                            onChange={(e) =>
+                              setScanCandidates((list) =>
+                                list.map((x, i) => (i === idx ? { ...x, name: e.target.value, verifiedByUser: true } : x)),
+                              )
+                            }
+                            placeholder="Medicine name"
+                            className={cn(inputClass, isUncertainField('name') && 'border-amber-500')}
+                          />
+                        </label>
+                        <label className="flex flex-col gap-1 text-xs">
+                          <span className="font-medium text-muted-foreground">{tr('Strength')}</span>
+                          <input
+                            value={c.strength}
+                            onChange={(e) =>
+                              setScanCandidates((list) =>
+                                list.map((x, i) => (i === idx ? { ...x, strength: e.target.value, verifiedByUser: true } : x)),
+                              )
+                            }
+                            placeholder="e.g. 500 mg"
+                            className={cn(inputClass, isUncertainField('strength') && 'border-amber-500')}
+                          />
+                        </label>
+                        <label className="flex flex-col gap-1 text-xs">
+                          <span className="font-medium text-muted-foreground">{tr('Dosage')}</span>
+                          <input
+                            value={c.dosage}
+                            onChange={(e) =>
+                              setScanCandidates((list) =>
+                                list.map((x, i) => (i === idx ? { ...x, dosage: e.target.value, verifiedByUser: true } : x)),
+                              )
+                            }
+                            placeholder="e.g. 1 tablet"
+                            className={cn(inputClass, isUncertainField('dosage') && 'border-amber-500')}
+                          />
+                        </label>
+                        <label className="flex flex-col gap-1 text-xs">
+                          <span className="font-medium text-muted-foreground">{tr('Frequency')}</span>
+                          <select
+                            value={c.frequency}
+                            onChange={(e) =>
+                              setScanCandidates((list) =>
+                                list.map((x, i) => (i === idx ? { ...x, frequency: e.target.value, verifiedByUser: true } : x)),
+                              )
+                            }
+                            className={inputClass}
+                          >
+                            {['Daily', 'Twice daily', 'Three times daily', 'Bedtime', 'Weekly', 'As needed'].map((fr) => (
+                              <option key={fr} value={fr}>
+                                {fr}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+
+                      <div className="flex flex-col gap-1.5">
+                        <span className={cn('text-xs font-medium', isUncertainField('timing') ? 'text-amber-700 dark:text-amber-300' : 'text-muted-foreground')}>
+                          {tr('Schedule timing (Morning / Afternoon / Evening / Bedtime)')}
+                          {isUncertainField('timing') ? ` — ${tr('select at least one')}` : ''}
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {TIMING_SLOTS.map((slot) => {
+                            const active = c.timingSlots.includes(slot.id) || c.times.includes(slot.time)
+                            return (
+                              <button
+                                key={slot.id}
+                                type="button"
+                                onClick={() =>
+                                  setScanCandidates((list) =>
+                                    list.map((x, i) => {
+                                      if (i !== idx) return x
+                                      const nextSlots = active
+                                        ? x.timingSlots.filter((s) => s !== slot.id)
+                                        : [...new Set([...x.timingSlots, slot.id])]
+                                      const nextTimes = active
+                                        ? x.times.filter((tm) => tm !== slot.time)
+                                        : [...new Set([...x.times, slot.time])].sort()
+                                      return { ...x, timingSlots: nextSlots, times: nextTimes, verifiedByUser: true }
+                                    }),
+                                  )
+                                }
+                                className={cn(
+                                  'rounded-full border px-2.5 py-1 text-xs font-medium transition',
+                                  active
+                                    ? 'border-primary bg-primary text-primary-foreground'
+                                    : 'border-border bg-card text-foreground hover:border-primary/40',
+                                )}
+                              >
+                                {tr(slot.label)} ({formatTime(slot.time)})
+                              </button>
+                            )
+                          })}
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-2">
+                          {c.times.map((tm, ti) => (
+                            <div key={ti} className="flex items-center gap-1">
+                              <input
+                                type="time"
+                                value={tm}
+                                onChange={(e) =>
+                                  setScanCandidates((list) =>
+                                    list.map((x, i) =>
+                                      i === idx
+                                        ? {
+                                            ...x,
+                                            times: x.times.map((old, j) => (j === ti ? e.target.value : old)),
+                                            verifiedByUser: true,
+                                          }
+                                        : x,
+                                    ),
+                                  )
+                                }
+                                className={cn(inputClass, 'h-8 w-auto px-2 text-xs')}
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setScanCandidates((list) =>
+                                    list.map((x, i) =>
+                                      i === idx ? { ...x, times: x.times.filter((_, j) => j !== ti), verifiedByUser: true } : x,
+                                    ),
+                                  )
+                                }
+                                className="text-muted-foreground hover:text-destructive"
+                                aria-label="Remove time"
+                              >
+                                <X className="size-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                          {c.times.length < 6 && (
+                            <Btn
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() =>
+                                setScanCandidates((list) =>
+                                  list.map((x, i) =>
+                                    i === idx ? { ...x, times: [...x.times, '09:00'], verifiedByUser: true } : x,
+                                  ),
+                                )
+                              }
+                            >
+                              <Plus className="size-3" /> {tr('Custom time')}
+                            </Btn>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid gap-2.5 sm:grid-cols-3">
+                        <label className="flex flex-col gap-1 text-xs">
+                          <span className="font-medium text-muted-foreground">{tr('Duration (days)')}</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={365}
+                            value={c.durationDays}
+                            onChange={(e) => {
+                              const dVal = e.target.value
+                              setScanCandidates((list) =>
+                                list.map((x, i) =>
+                                  i === idx
+                                    ? {
+                                        ...x,
+                                        durationDays: dVal,
+                                        endDate: addDurationDays(x.startDate, dVal),
+                                        verifiedByUser: true,
+                                      }
+                                    : x,
+                                ),
+                              )
+                            }}
+                            placeholder="e.g. 5"
+                            className={cn(inputClass, isUncertainField('duration') && 'border-amber-500')}
+                          />
+                        </label>
+                        <label className="flex flex-col gap-1 text-xs">
+                          <span className="font-medium text-muted-foreground">{tr('Start date')}</span>
+                          <input
+                            type="date"
+                            value={c.startDate}
+                            onChange={(e) => {
+                              const sVal = e.target.value
+                              setScanCandidates((list) =>
+                                list.map((x, i) =>
+                                  i === idx
+                                    ? {
+                                        ...x,
+                                        startDate: sVal,
+                                        endDate: x.durationDays ? addDurationDays(sVal, x.durationDays) : x.endDate,
+                                        verifiedByUser: true,
+                                      }
+                                    : x,
+                                ),
+                              )
+                            }}
+                            className={inputClass}
+                          />
+                        </label>
+                        <label className="flex flex-col gap-1 text-xs">
+                          <span className="font-medium text-muted-foreground">{tr('End date')}</span>
+                          <input
+                            type="date"
+                            value={c.endDate}
+                            onChange={(e) =>
+                              setScanCandidates((list) =>
+                                list.map((x, i) => (i === idx ? { ...x, endDate: e.target.value, verifiedByUser: true } : x)),
+                              )
+                            }
+                            className={inputClass}
+                          />
+                        </label>
+                      </div>
+
+                      <input
+                        value={c.instructions}
+                        onChange={(e) =>
+                          setScanCandidates((list) =>
+                            list.map((x, i) => (i === idx ? { ...x, instructions: e.target.value, verifiedByUser: true } : x)),
+                          )
+                        }
+                        placeholder="Instructions (e.g. After food, take with warm water)"
+                        className={inputClass}
+                      />
+                    </div>
+                  )
+                })}
+
+                <Btn type="button" size="sm" variant="outline" className="self-start" onClick={addBlankCandidateRow}>
+                  <Plus className="size-3.5" /> {tr('Add another medicine from prescription')}
+                </Btn>
+              </div>
+            )}
+
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-2xl border border-primary/30 bg-secondary/35 p-3 text-xs text-foreground">
+              <input
+                type="checkbox"
+                checked={patientConfirmed}
+                onChange={(e) => {
+                  setPatientConfirmed(e.target.checked)
+                  setScanReviewError('')
+                }}
+                className="mt-0.5 size-4 accent-[var(--primary)]"
+              />
+              <span>
+                {tr('I have verified every medicine name, strength, dosage, schedule timing, and duration against my physical prescription before activating reminders.')}
+              </span>
+            </label>
+
+            {scanReviewError && (
+              <p className="rounded-xl bg-destructive/10 px-3 py-2 text-xs font-medium text-destructive">
+                {scanReviewError}
+              </p>
+            )}
+
+            <div className="flex flex-wrap justify-between gap-2">
+              <Btn
+                type="button"
+                variant="ghost"
+                onClick={() => {
+                  setScanOpen(false)
+                  resetScannerModal()
+                }}
+              >
+                {t('common.cancel')}
+              </Btn>
+              {scanCandidates.length > 0 && (
+                <Btn type="submit" disabled={savingScan || !patientConfirmed}>
+                  {savingScan ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />}
+                  {savingScan ? tr('Saving…') : tr('Confirm & Activate Reminders')}
+                </Btn>
+              )}
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* Prescription History Detail Modal */}
+      <Modal
+        open={Boolean(viewPrescription)}
+        onClose={() => {
+          setViewPrescription(null)
+          if (historyPreviewUrl && historyPreviewUrl.startsWith('blob:')) URL.revokeObjectURL(historyPreviewUrl)
+          setHistoryPreviewUrl('')
+        }}
+        title={viewPrescription?.name || 'Prescription details'}
+        description={
+          viewPrescription
+            ? `Scanned ${viewPrescription.date}${viewPrescription.doctorName ? ` · ${viewPrescription.doctorName}` : ''}`
+            : ''
+        }
+        wide
+      >
+        {viewPrescription && (
+          <div className="flex flex-col gap-4">
+            <div className="flex flex-wrap gap-3 rounded-2xl border border-border bg-secondary/30 p-3 text-xs">
+              <span><strong>{tr('Scan date')}:</strong> {viewPrescription.date}</span>
+              {viewPrescription.prescriptionDate && (
+                <span><strong>{tr('Prescription date')}:</strong> {viewPrescription.prescriptionDate}</span>
+              )}
+              {viewPrescription.doctorName && (
+                <span><strong>{tr('Doctor')}:</strong> {viewPrescription.doctorName}</span>
+              )}
+              <span>
+                <strong>{tr('Status')}:</strong>{' '}
+                {viewPrescription.scanStatus === 'verified'
+                  ? tr('Verified by patient')
+                  : viewPrescription.scanStatus === 'pending_review'
+                    ? tr('Pending verification')
+                    : tr('Saved file')}
+              </span>
+            </div>
+
+            {viewPrescription.specialInstructions && (
+              <p className="rounded-xl border border-border bg-card p-3 text-xs text-foreground">
+                <strong>{tr('Special instructions')}:</strong> {viewPrescription.specialInstructions}
+              </p>
+            )}
+
+            <div className="overflow-hidden rounded-2xl border border-border bg-card">
+              {historyPreviewLoading ? (
+                <div className="flex h-48 items-center justify-center text-xs text-muted-foreground">
+                  <Loader2 className="mr-2 size-4 animate-spin" /> {tr('Loading original prescription…')}
+                </div>
+              ) : historyPreviewUrl ? (
+                historyPreviewMime === 'application/pdf' || viewPrescription.name.toLowerCase().endsWith('.pdf') ? (
+                  <object data={historyPreviewUrl} type="application/pdf" className="h-64 w-full">
+                    <div className="p-6 text-center text-xs text-muted-foreground">{viewPrescription.name}</div>
+                  </object>
+                ) : (
+                  <img src={historyPreviewUrl} alt={viewPrescription.name} className="mx-auto max-h-72 w-full object-contain" />
+                )
+              ) : (
+                <div className="p-6 text-center text-xs text-muted-foreground">
+                  {tr('Inline preview unavailable. Use Download Original below.')}
+                </div>
+              )}
+            </div>
+
+            {(viewPrescription.extractedMedicines || []).length > 0 && (
+              <div className="flex flex-col gap-2">
+                <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  {tr('Extracted Medicines')}
+                </p>
+                <ul className="flex flex-col gap-2">
+                  {(viewPrescription.extractedMedicines || []).map((em, i) => (
+                    <li key={i} className="rounded-xl border border-border bg-card p-3 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-foreground">
+                          {em.name} {em.strength ? `(${em.strength})` : ''}
+                        </span>
+                        <span className="text-muted-foreground">
+                          {em.dosage || 'Dosage not recorded'} · {em.frequency}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-muted-foreground">
+                        {em.times?.length ? `Times: ${em.times.map(formatTime).join(', ')}` : 'No times set'}
+                        {em.durationDays ? ` · ${em.durationDays} days` : ''}
+                        {em.instructions ? ` · ${em.instructions}` : ''}
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <div className="flex flex-wrap justify-between gap-2">
+              <Btn
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  void downloadApiFile(
+                    `/api/medicines/prescriptions/${viewPrescription.id}/download`,
+                    viewPrescription.name || 'prescription',
+                  ).catch((err) => toast.error(err instanceof ApiError ? err.message : 'Unable to download document.'))
+                }}
+              >
+                <Download className="size-4" /> {tr('Download Original')}
+              </Btn>
+              <div className="flex gap-2">
+                <Btn type="button" variant="secondary" onClick={() => void openSavedPrescriptionInReview(viewPrescription)}>
+                  <Sparkles className="size-4" /> {tr('Review / Create Reminders')}
+                </Btn>
+                <Btn type="button" variant="ghost" onClick={() => setViewPrescription(null)}>
+                  {t('common.close') || 'Close'}
+                </Btn>
+              </div>
+            </div>
+          </div>
+        )}
       </Modal>
     </div>
   )

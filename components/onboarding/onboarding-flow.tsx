@@ -14,6 +14,16 @@ import { LANGUAGES } from '@/lib/i18n'
 import type { PictogramName } from '@/lib/demo-data'
 import { useApp } from '@/lib/store'
 import { cn } from '@/lib/utils'
+import {
+  validateAddress,
+  validateDobAndAge,
+  validateEmail,
+  validateHealthMetric,
+  validatePersonName,
+  validatePhoneNumber,
+  validatePinCode,
+  type HealthMetricKind,
+} from '@/lib/validation'
 
 export const GOALS = [
   'Better sleep',
@@ -116,7 +126,7 @@ function SelectRow({ label, options, value, onChange }: { label: string; options
 const STEP_ICONS: PictogramName[] = ['assistant', 'heart', 'activity', 'nutrition', 'scheme']
 
 export function OnboardingFlow() {
-  const { t, data, completeOnboarding, hydrated, session } = useApp()
+  const { t, data, account, completeOnboarding, hydrated, session } = useApp()
   const router = useRouter()
   const [step, setStep] = useState(0)
   const [p, setP] = useState<Profile>(EMPTY_PROFILE)
@@ -131,13 +141,23 @@ export function OnboardingFlow() {
       setP({
         ...EMPTY_PROFILE,
         ...data.profile,
+        email: data.profile.email || account?.email || '',
+        phone: data.profile.phone || account?.phoneNumber || '',
         consent: data.profile.consent ?? { healthDataGranted: false, aiContextGranted: true, version: '1.0' },
       })
       setInitialised(true)
     }
-  }, [hydrated, session, data, initialised, router])
+  }, [hydrated, session, data, account, initialised, router])
 
-  const set = <K extends keyof Profile>(k: K) => (v: Profile[K]) => setP((s) => ({ ...s, [k]: v }))
+  const set = <K extends keyof Profile>(k: K) => (v: Profile[K]) => {
+    setErrors((prev) => {
+      if (!prev[String(k)]) return prev
+      const nextErr = { ...prev }
+      delete nextErr[String(k)]
+      return nextErr
+    })
+    setP((s) => ({ ...s, [k]: v }))
+  }
   const steps = [t('onb.basic'), t('onb.medical'), t('onb.lifestyle'), t('onb.goals'), t('onb.review')]
 
   const hasSensitiveMedical = [
@@ -153,12 +173,53 @@ export function OnboardingFlow() {
   function validate() {
     const e: Record<string, string> = {}
     if (step === 0) {
-      if (p.fullName.trim().length < 2) e.fullName = 'Please enter your name.'
-      if (p.age && (!/^\d+$/.test(p.age) || +p.age < 1 || +p.age > 120)) e.age = 'Enter an age between 1 and 120.'
+      const nameCheck = validatePersonName(p.fullName, { label: 'Full name', required: true })
+      if (!nameCheck.ok) e.fullName = nameCheck.error || 'Please enter a valid name.'
+
+      const emailCheck = validateEmail(p.email || '', { required: true })
+      if (!emailCheck.ok) e.email = emailCheck.error || 'Enter a valid email address.'
+
+      const ph = validatePhoneNumber(p.phone || '', { required: true, label: 'Mobile number' })
+      if (!ph.ok) e.phone = ph.error || 'Enter a valid mobile number.'
+
+      if (!String(p.dob || '').trim()) {
+        e.dob = 'Date of birth is required.'
+      }
+      if (!String(p.age || '').trim()) {
+        e.age = 'Age is required.'
+      }
+      const dobAgeCheck = validateDobAndAge(p.dob, p.age)
+      if (!dobAgeCheck.ok) {
+        if (dobAgeCheck.dobError) e.dob = dobAgeCheck.dobError
+        if (dobAgeCheck.ageError) e.age = dobAgeCheck.ageError
+      }
+
+      if (p.address) {
+        const ad = validateAddress(p.address, false)
+        if (!ad.ok) e.address = ad.error || 'Enter a valid address.'
+      }
+      if (p.pinCode) {
+        const pc = validatePinCode(p.pinCode, false)
+        if (!pc.ok) e.pinCode = pc.error || 'Enter a valid 6-digit PIN code.'
+      }
     }
     if (step === 1) {
-      if (p.height && !['unknown', 'later'].includes(p.height) && !(+p.height > 40 && +p.height < 250)) e.height = 'Height in cm (40–250).'
-      if (p.weight && !['unknown', 'later'].includes(p.weight) && !(+p.weight > 2 && +p.weight < 350)) e.weight = 'Weight in kg (2–350).'
+      const checks: Array<[HealthMetricKind, string]> = [
+        ['height', p.height],
+        ['weight', p.weight],
+        ['bloodPressure', p.bloodPressure],
+        ['bloodSugar', p.bloodSugar],
+      ]
+      const warns: string[] = []
+      for (const [k, v] of checks) {
+        if (!v || ['unknown', 'later'].includes(v)) continue
+        const res = validateHealthMetric(k, v)
+        if (!res.ok) e[k] = res.error || 'Invalid measurement.'
+        else if (res.warning) warns.push(res.warning)
+      }
+      if (Object.keys(e).length === 0 && warns.length > 0) {
+        toast.warning(warns[0], { description: 'Verify your entry is accurate before continuing.' })
+      }
     }
     if (step === 4) {
       if (hasSensitiveMedical && !p.consent?.healthDataGranted) {
@@ -215,12 +276,12 @@ export function OnboardingFlow() {
 
   return (
     <div className="min-h-dvh">
-      <header className="mx-auto flex max-w-5xl items-center justify-between px-5 py-6 md:px-8">
+      <header className="safe-area-pt mx-auto flex max-w-5xl items-center justify-between gap-2 px-4 py-4 sm:px-5 sm:py-6 md:px-8">
         <Logo href="/" />
-        <LanguageSwitcher />
+        <LanguageSwitcher compact />
       </header>
 
-      <main className="mx-auto grid max-w-5xl gap-10 px-5 pb-20 md:px-8 lg:grid-cols-[240px_1fr]">
+      <main className="mx-auto grid max-w-5xl gap-8 px-4 pb-16 sm:px-5 sm:pb-20 md:gap-10 md:px-8 lg:grid-cols-[240px_1fr]">
         <aside className="flex flex-col gap-6">
           <div className="flex items-center gap-3 lg:flex-col lg:items-start">
             <PictogramBadge name={STEP_ICONS[step]} size="lg" animate key={step} />
@@ -272,16 +333,40 @@ export function OnboardingFlow() {
                   <StepIntro title={t('onb.intro0Title')} body={t('onb.intro0Body')} />
                   <div className="grid gap-4 sm:grid-cols-2">
                     <div className="sm:col-span-2">
-                      <Field label={t('auth.fullName')} htmlFor="fullName" error={errors.fullName}>
-                        <input id="fullName" value={p.fullName} onChange={(e) => set('fullName')(e.target.value)} className={inputClass} aria-invalid={!!errors.fullName} autoComplete="name" />
+                      <Field label={`${t('auth.fullName')} *`} htmlFor="fullName" error={errors.fullName}>
+                        <input id="fullName" value={p.fullName} onChange={(e) => set('fullName')(e.target.value)} className={inputClass} aria-invalid={!!errors.fullName} autoComplete="name" required />
                       </Field>
                     </div>
-                    <Field label="Date of birth" htmlFor="dob" optional={t('onb.optional')}>
-                      <input id="dob" type="date" value={p.dob} max={new Date().toISOString().slice(0, 10)} onChange={(e) => onDobChange(e.target.value)} className={inputClass} />
+                    <Field label={`${t('auth.email')} *`} htmlFor="onb-email" error={errors.email}>
+                      <input
+                        id="onb-email"
+                        type="email"
+                        value={p.email || ''}
+                        readOnly={Boolean(account?.emailVerified && p.email)}
+                        onChange={(e) => set('email')(e.target.value)}
+                        placeholder="name@example.com"
+                        className={cn(inputClass, account?.emailVerified && p.email && 'bg-muted/50 text-muted-foreground')}
+                        aria-invalid={!!errors.email}
+                        required
+                      />
                     </Field>
-                    <Field label="Age" htmlFor="age" error={errors.age} optional={t('onb.optional')}>
-                      <input id="age" inputMode="numeric" value={p.age} onChange={(e) => set('age')(e.target.value)} className={inputClass} aria-invalid={!!errors.age} />
+                    <Field label="Mobile number *" htmlFor="onb-phone" error={errors.phone}>
+                      <input id="onb-phone" type="tel" value={p.phone || ''} onChange={(e) => set('phone')(e.target.value)} placeholder="+91 98765 43210" className={inputClass} aria-invalid={!!errors.phone} required />
                     </Field>
+                    <Field label="Date of birth *" htmlFor="dob" error={errors.dob}>
+                      <input id="dob" type="date" value={p.dob} max={new Date().toISOString().slice(0, 10)} onChange={(e) => onDobChange(e.target.value)} className={inputClass} aria-invalid={!!errors.dob} required />
+                    </Field>
+                    <Field label="Age *" htmlFor="age" error={errors.age}>
+                      <input id="age" inputMode="numeric" value={p.age} onChange={(e) => set('age')(e.target.value)} className={inputClass} aria-invalid={!!errors.age} required />
+                    </Field>
+                    <Field label="PIN code" htmlFor="onb-pin" error={errors.pinCode} optional={t('onb.optional')}>
+                      <input id="onb-pin" inputMode="numeric" maxLength={6} value={p.pinCode || ''} onChange={(e) => set('pinCode')(e.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="e.g. 411001" className={inputClass} aria-invalid={!!errors.pinCode} />
+                    </Field>
+                    <div className="sm:col-span-2">
+                      <Field label="Address" htmlFor="onb-addr" error={errors.address} optional={t('onb.optional')}>
+                        <input id="onb-addr" value={p.address || ''} onChange={(e) => set('address')(e.target.value)} placeholder="House / Street / Locality" className={inputClass} aria-invalid={!!errors.address} />
+                      </Field>
+                    </div>
                     <Field label="Gender" htmlFor="gender" optional={t('onb.optional')}>
                       <select id="gender" value={p.gender} onChange={(e) => set('gender')(e.target.value)} className={inputClass}>
                         <option value="">Select…</option>
@@ -324,9 +409,9 @@ export function OnboardingFlow() {
                       <MedicalInput id="surgeries" label="Previous surgeries" value={p.previousSurgeries} onChange={set('previousSurgeries')} placeholder="e.g. Appendectomy (2019), or None" />
                     </div>
                   </div>
-                  {(errors.height || errors.weight) && (
+                  {(errors.height || errors.weight || errors.bloodPressure || errors.bloodSugar) && (
                     <p className="text-sm text-destructive" role="alert">
-                      {errors.height || errors.weight}
+                      {errors.height || errors.weight || errors.bloodPressure || errors.bloodSugar}
                     </p>
                   )}
                 </>
@@ -451,7 +536,7 @@ export function OnboardingFlow() {
             </motion.div>
           </AnimatePresence>
 
-          <div className="flex items-center justify-between gap-3 border-t border-border pt-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-6">
             <Btn variant="ghost" onClick={() => setStep((s) => Math.max(0, s - 1))} disabled={step === 0}>
               <ArrowLeft /> {t('onb.back')}
             </Btn>
@@ -481,8 +566,8 @@ export function OnboardingFlow() {
 function StepIntro({ title, body }: { title: string; body: string }) {
   return (
     <div className="flex flex-col gap-2">
-      <h1 className="text-display text-4xl text-balance text-primary md:text-5xl">{title}</h1>
-      <p className="max-w-xl leading-relaxed text-muted-foreground">{body}</p>
+      <h1 className="text-display text-3xl text-balance text-primary sm:text-4xl md:text-5xl">{title}</h1>
+      <p className="max-w-xl text-sm leading-relaxed text-muted-foreground sm:text-base">{body}</p>
     </div>
   )
 }

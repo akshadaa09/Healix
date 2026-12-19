@@ -92,6 +92,7 @@ export function Dashboard() {
   const [insightSource, setInsightSource] = useState<'gemini' | 'summary'>('summary')
   const [rewardOpen, setRewardOpen] = useState(false)
   const [compareGoal, setCompareGoal] = useState<'weight_loss' | 'weight_gain' | 'wellness'>('weight_loss')
+  const [mobileHub, setMobileHub] = useState<'today' | 'vitals' | 'reports'>('today')
 
   useEffect(() => {
     let active = true
@@ -134,61 +135,82 @@ export function Dashboard() {
   const upcomingAppointments = (data.appointments || []).filter((a) => a.status !== 'cancelled' && a.date >= today).slice(0, 3)
 
   return (
-    <div className="flex flex-col gap-10">
+    <div className="flex w-full min-w-0 flex-col gap-4 sm:gap-6 md:gap-10">
       {/* Welcome */}
-      <section className="grid gap-6 lg:grid-cols-[1.4fr_1fr]">
-        <div className="flex flex-col justify-between gap-6 rounded-[2rem] bg-primary p-7 text-primary-foreground md:p-9">
-          <div className="flex flex-col gap-3">
-            <p className="text-sm opacity-80">{t(greetingKey())},</p>
-            <h1 className="text-display text-5xl text-balance md:text-6xl">{firstName}.</h1>
-            <p className="max-w-md leading-relaxed opacity-85">
-              {done.length === CHALLENGES.length
-                ? tr('Every daily challenge is complete. Rest well — you’ve earned it.')
-                : tr(`You’ve completed ${done.length} of ${CHALLENGES.length} gentle challenges today. Small steps count.`)}
-            </p>
+      <section className="grid min-w-0 gap-3 sm:gap-4 md:gap-6 lg:grid-cols-[1.4fr_1fr]">
+        <div className="flex w-full min-w-0 flex-col justify-between gap-4 overflow-hidden rounded-2xl bg-primary p-4 text-primary-foreground sm:gap-6 sm:rounded-[2rem] sm:p-7 md:p-9">
+          <div className="flex min-w-0 items-start justify-between gap-2.5 sm:gap-3">
+            <div className="flex min-w-0 flex-1 flex-col gap-1 sm:gap-2">
+              <p className="text-xs opacity-80 sm:text-sm">{t(greetingKey())},</p>
+              <h1 className="text-display break-words text-3xl text-balance sm:text-5xl md:text-6xl">{firstName || 'Friend'}.</h1>
+              <p className="max-w-md text-xs leading-relaxed opacity-85 sm:text-base">
+                {done.length === CHALLENGES.length
+                  ? tr('Every daily challenge is complete. Rest well — you’ve earned it.')
+                  : tr(`${done.length}/${CHALLENGES.length} challenges done today. Small steps count.`)}
+              </p>
+            </div>
+            {/* Compact Mobile Ring Badge */}
+            <div className="flex shrink-0 flex-col items-center rounded-2xl bg-primary-foreground/12 px-2.5 py-2 text-center sm:hidden">
+              <span className="font-serif text-xl leading-none">{Math.round(wellness * 100)}%</span>
+              <span className="mt-0.5 text-[10px] whitespace-nowrap opacity-80">{points} pts · {streak}🔥</span>
+            </div>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex min-w-0 w-full flex-wrap gap-1.5 sm:gap-2">
             {HEALTH_PICTOGRAMS.map((p) => (
-              <Link key={p.label} href={p.href} className="group flex items-center gap-2 rounded-full bg-primary-foreground/10 py-1.5 pl-1.5 pr-3.5 text-xs transition hover:bg-primary-foreground/20" title={tr(p.label)}>
-                <span className="flex size-7 items-center justify-center rounded-full bg-primary-foreground text-primary">
+              <Link key={p.label} href={p.href} className="group flex shrink-0 items-center gap-1.5 rounded-full bg-primary-foreground/12 p-1 pr-2.5 text-[11px] transition hover:bg-primary-foreground/20 sm:gap-2 sm:p-1.5 sm:pr-3.5 sm:text-xs" title={tr(p.label)}>
+                <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-primary-foreground text-primary sm:size-7">
                   <PictogramBadge name={p.icon} size="xs" bare />
                 </span>
-                {tr(p.label)}
+                <span className="whitespace-nowrap">{tr(p.label)}</span>
               </Link>
             ))}
           </div>
         </div>
 
-        <Card className="flex items-center gap-6">
-          <ProgressRing value={wellness} size={148} stroke={12} label={t('dash.todayProgress')}>
+        <Card className="hidden items-center gap-5 text-center sm:flex sm:flex-row sm:gap-6 sm:text-left">
+          <ProgressRing value={wellness} size={128} stroke={11} label={t('dash.todayProgress')}>
             <div className="flex flex-col items-center">
-              <span className="font-serif text-4xl text-primary">{Math.round(wellness * 100)}%</span>
+              <span className="font-serif text-3xl text-primary sm:text-4xl">{Math.round(wellness * 100)}%</span>
               <span className="text-[10px] uppercase tracking-wider text-muted-foreground">today</span>
             </div>
           </ProgressRing>
-          <dl className="flex flex-1 flex-col gap-4">
+          <dl className="grid w-full flex-1 grid-cols-2 gap-4 sm:flex sm:flex-col">
             <div>
               <dt className="text-xs text-muted-foreground">{t('dash.points')}</dt>
-              <dd className="font-serif text-3xl text-primary">
+              <dd className="font-serif text-2xl text-primary sm:text-3xl">
                 {points.toLocaleString('en-IN')}
-                <span className="ml-2 font-sans text-xs text-accent-foreground">+{todayPts} today</span>
+                <span className="ml-1.5 font-sans text-xs text-accent-foreground">+{todayPts} today</span>
               </dd>
             </div>
             <div>
               <dt className="text-xs text-muted-foreground">{t('dash.streak')}</dt>
-              <dd className="flex items-center gap-2 font-serif text-3xl text-primary">
+              <dd className="flex items-center justify-center gap-2 font-serif text-2xl text-primary sm:justify-start sm:text-3xl">
                 <Flame className="size-5 text-coral" aria-hidden="true" /> {streak}
               </dd>
             </div>
-            <Link href="/journey" className="inline-flex items-center gap-1 text-sm font-medium text-primary underline-offset-4 hover:underline">
+            <Link href="/journey" className="col-span-2 inline-flex items-center justify-center gap-1 text-sm font-medium text-primary underline-offset-4 hover:underline sm:justify-start">
               {t('nav.journey')} <ArrowRight className="size-3.5" />
             </Link>
           </dl>
         </Card>
       </section>
 
+      {/* Mobile Hub Switcher: keep dashboard focused without 6 screens of scrolling */}
+      <div className="lg:hidden">
+        <Tabs
+          tabs={[
+            { id: 'today', label: tr('Today') },
+            { id: 'vitals', label: tr('Vitals & Rewards') },
+            { id: 'reports', label: tr('Reports & Care') },
+          ]}
+          value={mobileHub}
+          onChange={setMobileHub}
+          className="w-full"
+        />
+      </div>
+
       {/* Highlighted Gamified Rewards & Before/After Progress */}
-      <section className="grid gap-4 lg:grid-cols-[1.15fr_0.85fr]">
+      <section className={cn('grid gap-4 lg:grid-cols-[1.15fr_0.85fr]', mobileHub !== 'vitals' && 'hidden lg:grid')}>
         {/* Gamified Rewards, Level & Congratulations Pop-Up */}
         <Card className="relative overflow-hidden border-primary/25 bg-gradient-to-br from-secondary/60 via-card to-accent/25">
           <div className="pointer-events-none absolute -right-4 -bottom-4 opacity-[0.08]" aria-hidden="true">
@@ -330,7 +352,7 @@ export function Dashboard() {
           { label: tr('Blood Group'), val: data.profile.bloodGroup || tr('Not set'), alert: false },
         ]
         return (
-          <Card className="flex flex-col gap-3">
+          <Card className={cn('flex flex-col gap-3', mobileHub !== 'vitals' && 'hidden lg:flex')}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-primary">{tr('Body Baseline')}</p>
@@ -361,7 +383,7 @@ export function Dashboard() {
       {/* Health Reports, Charts & Emergency Support */}
       <section aria-labelledby="reports-h" className="grid gap-4 lg:grid-cols-3">
         {/* Pie / Donut Chart: Today's Wellness Balance */}
-        <Card className="relative overflow-hidden flex flex-col justify-between gap-4">
+        <Card className={cn('relative overflow-hidden flex flex-col justify-between gap-4', mobileHub !== 'reports' && 'hidden lg:flex')}>
           <div className="pointer-events-none absolute -right-4 -bottom-4 opacity-[0.07]" aria-hidden="true">
             <PictogramBadge name="heart" size="lg" bare className="size-36 text-primary" />
           </div>
@@ -428,7 +450,7 @@ export function Dashboard() {
         </Card>
 
         {/* 7-Day Bar Chart & Medical Reports Summary */}
-        <Card className="relative overflow-hidden flex flex-col justify-between gap-4">
+        <Card className={cn('relative overflow-hidden flex flex-col justify-between gap-4', mobileHub !== 'reports' && 'hidden lg:flex')}>
           <div className="pointer-events-none absolute -right-4 -bottom-4 opacity-[0.07]" aria-hidden="true">
             <PictogramBadge name="hydration" size="lg" bare className="size-36 text-primary" />
           </div>
@@ -469,7 +491,7 @@ export function Dashboard() {
         </Card>
 
         {/* Emergency Support + Profile Relation Contact */}
-        <Card className="relative overflow-hidden flex flex-col justify-between gap-4 border-destructive/20 bg-destructive/5">
+        <Card className={cn('relative overflow-hidden flex flex-col justify-between gap-4 border-destructive/20 bg-destructive/5', mobileHub !== 'today' && 'hidden lg:flex')}>
           <div className="pointer-events-none absolute -right-4 -bottom-4 opacity-[0.06]" aria-hidden="true">
             <PictogramBadge name="heart" size="lg" bare className="size-36 text-destructive" />
           </div>
@@ -518,18 +540,24 @@ export function Dashboard() {
       </section>
 
       {/* Trackers */}
-      <section aria-labelledby="today-h" className="flex flex-col gap-4">
-        <h2 id="today-h" className="font-serif text-3xl text-primary">{t('dash.todayProgress')}</h2>
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          <HydrationTracker />
-          <SleepCard />
-          <ActivityCard />
+      <section aria-labelledby="today-h" className={cn('flex min-w-0 flex-col gap-3 sm:gap-4', mobileHub !== 'today' && 'hidden lg:flex')}>
+        <h2 id="today-h" className="font-serif text-xl text-primary sm:text-3xl">{t('dash.todayProgress')}</h2>
+        <div className="no-scrollbar -mx-3 flex min-w-0 snap-x snap-mandatory gap-3 overflow-x-auto px-3 pb-1 md:mx-0 md:grid md:grid-cols-2 md:overflow-visible md:px-0 xl:grid-cols-3">
+          <div className="w-[84vw] max-w-sm shrink-0 snap-start md:w-auto md:max-w-none">
+            <HydrationTracker />
+          </div>
+          <div className="w-[84vw] max-w-sm shrink-0 snap-start md:w-auto md:max-w-none">
+            <SleepCard />
+          </div>
+          <div className="w-[84vw] max-w-sm shrink-0 snap-start md:w-auto md:max-w-none">
+            <ActivityCard />
+          </div>
         </div>
       </section>
 
       {/* Medicines + insights */}
       <section className="grid gap-4 lg:grid-cols-[1fr_1.15fr]">
-        <Card className="flex flex-col gap-4">
+        <Card className={cn('flex flex-col gap-4', mobileHub !== 'today' && 'hidden lg:flex')}>
           <div className="flex items-center justify-between">
             <h2 className="font-serif text-2xl text-primary">{t('dash.medReminders')}</h2>
             <span className="text-sm text-muted-foreground">{taken}/{doses.length}</span>
@@ -563,7 +591,7 @@ export function Dashboard() {
           )}
         </Card>
 
-        <Card className="flex flex-col gap-4 bg-secondary/50">
+        <Card className={cn('flex flex-col gap-4 bg-secondary/50', mobileHub !== 'reports' && 'hidden lg:flex')}>
           <div className="flex items-center justify-between">
             <h2 className="flex items-center gap-2 font-serif text-2xl text-primary">
               <Sparkles className="size-5" aria-hidden="true" /> {t('dash.insights')}
@@ -594,7 +622,7 @@ export function Dashboard() {
       </section>
 
       {/* Upcoming appointments & Symptom awareness */}
-      <section className="grid gap-4 lg:grid-cols-2">
+      <section className={cn('grid gap-4 lg:grid-cols-2', mobileHub !== 'reports' && 'hidden lg:grid')}>
         <div className="flex flex-col gap-4">
           <div className="flex items-end justify-between">
             <h2 className="font-serif text-3xl text-primary">{t('dash.appointments')}</h2>
@@ -664,7 +692,7 @@ export function Dashboard() {
       </section>
 
       {/* Trends + challenges */}
-      <section className="grid gap-4 lg:grid-cols-[1.3fr_1fr]">
+      <section className={cn('grid gap-4 lg:grid-cols-[1.3fr_1fr]', mobileHub !== 'vitals' && 'hidden lg:grid')}>
         <Card className="flex flex-col gap-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="font-serif text-2xl text-primary">{t('dash.trends')}</h2>
@@ -682,12 +710,12 @@ export function Dashboard() {
       </section>
 
       {/* Achievements */}
-      <section className="flex flex-col gap-4">
+      <section className={cn('flex min-w-0 flex-col gap-4', mobileHub !== 'vitals' && 'hidden lg:flex')}>
         <div className="flex items-end justify-between">
           <h2 className="font-serif text-3xl text-primary">{t('dash.achievements')}</h2>
           <Link href="/journey" className="text-sm font-medium text-primary underline-offset-4 hover:underline">{t('dash.viewAll')}</Link>
         </div>
-        <div className="no-scrollbar -mx-5 flex gap-3 overflow-x-auto px-5 md:mx-0 md:grid md:grid-cols-5 md:px-0">
+        <div className="no-scrollbar -mx-3 flex min-w-0 gap-3 overflow-x-auto px-3 sm:-mx-5 sm:px-5 md:mx-0 md:grid md:grid-cols-5 md:px-0">
           {BADGES.map((b) => {
             const p = progress[b.id]
             const unlocked = p.value >= p.target
@@ -707,20 +735,20 @@ export function Dashboard() {
       </section>
 
       {/* Modules */}
-      <section className="flex flex-col gap-4">
-        <h2 className="font-serif text-3xl text-primary">{t('dash.quickAccess')}</h2>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      <section className={cn('flex flex-col gap-3 sm:gap-4', mobileHub !== 'today' && 'hidden lg:flex')}>
+        <h2 className="font-serif text-xl text-primary sm:text-3xl">{t('dash.quickAccess')}</h2>
+        <div className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-3">
           {MODULES.map((m) => (
-            <Link key={m.id} href={m.href} className="group relative overflow-hidden flex items-center gap-4 rounded-3xl border border-border bg-card p-5 transition hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-[0_20px_40px_-28px_rgba(37,76,59,0.5)]">
+            <Link key={m.id} href={m.href} className="group relative overflow-hidden flex flex-col items-start gap-2.5 rounded-2xl border border-border bg-card p-3.5 transition hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-[0_20px_40px_-28px_rgba(37,76,59,0.5)] sm:flex-row sm:items-center sm:gap-4 sm:rounded-3xl sm:p-5">
               <div className="pointer-events-none absolute -right-3 -bottom-3 opacity-[0.06] transition group-hover:opacity-[0.11]" aria-hidden="true">
-                <PictogramBadge name={m.icon} size="lg" bare className="size-24 text-primary" />
+                <PictogramBadge name={m.icon} size="lg" bare className="size-20 text-primary sm:size-24" />
               </div>
-              <PictogramBadge name={m.icon} className="relative z-10" />
+              <PictogramBadge name={m.icon} size="sm" className="relative z-10 sm:size-12" />
               <div className="relative z-10 flex min-w-0 flex-1 flex-col">
-                <span className="font-medium text-foreground">{t(m.label)}</span>
-                <span className="text-sm leading-snug text-muted-foreground">{t(m.desc)}</span>
+                <span className="text-sm font-semibold text-foreground sm:text-base sm:font-medium">{t(m.label)}</span>
+                <span className="line-clamp-2 text-xs leading-snug text-muted-foreground sm:text-sm">{t(m.desc)}</span>
               </div>
-              <ArrowUpRight className="relative z-10 size-4 shrink-0 text-muted-foreground transition group-hover:text-primary" aria-hidden="true" />
+              <ArrowUpRight className="relative z-10 hidden size-4 shrink-0 text-muted-foreground transition group-hover:text-primary sm:block" aria-hidden="true" />
             </Link>
           ))}
         </div>

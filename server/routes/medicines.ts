@@ -6,17 +6,82 @@ import { env } from '../config/env'
 import { requireAuth } from '../middleware/auth'
 import { HttpError } from '../middleware/errorHandler'
 import { aiRateLimiter } from '../middleware/rateLimit'
-import { extractDocumentText, uploadMedicalDocument } from '../middleware/upload'
+import { extractDocumentText, uploadMedicalDocument, validateUploadedBinary } from '../middleware/upload'
 import { HealthReading } from '../models/HealthReading'
-import { Medicine, MedicineReminder, PrescriptionDocument } from '../models/Medicine'
+import { PrescriptionDocument, Medicine, MedicineReminder, type IPrescriptionDocument, type IMedicine } from '../models/Medicine'
 import { UserProfile } from '../models/UserProfile'
 import { Notification } from '../models/WellnessProgress'
 import { checkMedicineInteractions, scanPrescriptionOrMedicine } from '../services/gemini'
 import { syncMedicineReminders } from '../services/reminders'
 import { awardPointsOnce, dateKey, ensureProgress } from '../services/wellness'
+import { parseCalendarDate, sanitizeText, validatePersonName } from '../../lib/validation'
 
 const router = Router()
 router.use(requireAuth)
+
+function serializeMedicine(m: Pick<IMedicine, '_id' | 'name' | 'dosage' | 'frequency' | 'times' | 'instructions' | 'startDate' | 'endDate' | 'refillDate' | 'remainingDoses' | 'remindersEnabled' | 'prescriptionId'>) {
+  return {
+    id: m._id.toString(),
+    name: m.name,
+    dosage: m.dosage,
+    frequency: m.frequency,
+    times: m.times,
+    instructions: m.instructions,
+    startDate: m.startDate,
+    endDate: m.endDate || '',
+    refillDate: m.refillDate || '',
+    remainingDoses: m.remainingDoses ?? null,
+    remindersEnabled: m.remindersEnabled,
+    prescriptionId: m.prescriptionId ? m.prescriptionId.toString() : undefined,
+  }
+}
+
+function serializePrescription(
+  p: Pick<
+    IPrescriptionDocument,
+    | '_id'
+    | 'originalName'
+    | 'mimeType'
+    | 'sizeBytes'
+    | 'category'
+    | 'uploadedAt'
+    | 'doctorName'
+    | 'prescriptionDate'
+    | 'specialInstructions'
+    | 'warnings'
+    | 'scanStatus'
+    | 'confirmedAt'
+    | 'extractedMedicines'
+  >,
+) {
+  return {
+    id: p._id.toString(),
+    name: p.originalName,
+    date: p.uploadedAt.toISOString().slice(0, 10),
+    category: p.category,
+    mimeType: p.mimeType,
+    sizeBytes: p.sizeBytes,
+    doctorName: p.doctorName || '',
+    prescriptionDate: p.prescriptionDate || '',
+    specialInstructions: p.specialInstructions || '',
+    warnings: p.warnings || [],
+    scanStatus: p.scanStatus || 'uploaded',
+    confirmedAt: p.confirmedAt ? p.confirmedAt.toISOString() : undefined,
+    extractedMedicines: (p.extractedMedicines || []).map((em) => ({
+      name: em.name,
+      strength: em.strength || '',
+      dosage: em.dosage || '',
+      frequency: em.frequency || 'Daily',
+      timingSlots: em.timingSlots || [],
+      times: em.times || [],
+      durationDays: em.durationDays ?? null,
+      instructions: em.instructions || '',
+      confidence: em.confidence === 'high' ? 'high' : 'uncertain',
+      uncertainFields: em.uncertainFields || [],
+      savedMedicineId: em.savedMedicineId ? em.savedMedicineId.toString() : undefined,
+    })),
+  }
+}
 
 const medicineSchema = z.object({
   name: z.string().trim().min(2, 'Enter the medicine name.').max(140),
@@ -42,19 +107,7 @@ router.get('/', async (req, res, next) => {
     ])
 
     res.json({
-      medicines: medicines.map((m) => ({
-        id: m._id.toString(),
-        name: m.name,
-        dosage: m.dosage,
-        frequency: m.frequency,
-        times: m.times,
-        instructions: m.instructions,
-        startDate: m.startDate,
-        endDate: m.endDate || '',
-        refillDate: m.refillDate || '',
-        remainingDoses: m.remainingDoses ?? null,
-        remindersEnabled: m.remindersEnabled,
-      })),
+      medicines: medicines.map((m) => serializeMedicine(m)),
       reminders: reminders.map((r) => ({
         id: r._id.toString(),
         medicineId: r.medicineId.toString(),
@@ -64,12 +117,7 @@ router.get('/', async (req, res, next) => {
         scheduledTime: r.scheduledTime,
         status: r.status,
       })),
-      prescriptions: prescriptions.map((p) => ({
-        id: p._id.toString(),
-        name: p.originalName,
-        date: p.uploadedAt.toISOString().slice(0, 10),
-        category: p.category,
-      })),
+      prescriptions: prescriptions.map((p) => serializePrescription(p)),
     })
   } catch (err) {
     next(err)
@@ -79,6 +127,19 @@ router.get('/', async (req, res, next) => {
 router.post('/', async (req, res, next) => {
   try {
     const body = medicineSchema.parse(req.body)
+    if (!/\p{L}/u.test(body.name)) {
+      throw new HttpError(400, 'Medicine name must contain letters.')
+    }
+    const startStr = body.startDate || dateKey()
+    const startDt = parseCalendarDate(startStr)
+    if (!startDt) throw new HttpError(400, 'Enter a valid start date.')
+    if (body.endDate) {
+      const endDt = parseCalendarDate(body.endDate)
+      if (!endDt) throw new HttpError(400, 'Enter a valid end date.')
+      if (endDt.getTime() < startDt.getTime()) {
+        throw new HttpError(400, 'End date cannot be earlier than start date.')
+      }
+    }
     const med = await Medicine.create({
       userId: req.user!.id,
       name: body.name,
@@ -96,19 +157,7 @@ router.post('/', async (req, res, next) => {
     await syncMedicineReminders().catch(() => {})
 
     res.status(201).json({
-      medicine: {
-        id: med._id.toString(),
-        name: med.name,
-        dosage: med.dosage,
-        frequency: med.frequency,
-        times: med.times,
-        instructions: med.instructions,
-        startDate: med.startDate,
-        endDate: med.endDate || '',
-        refillDate: med.refillDate || '',
-        remainingDoses: med.remainingDoses ?? null,
-        remindersEnabled: med.remindersEnabled,
-      },
+      medicine: serializeMedicine(med),
     })
   } catch (err) {
     next(err)
@@ -118,6 +167,24 @@ router.post('/', async (req, res, next) => {
 router.put('/:id', async (req, res, next) => {
   try {
     const body = medicineSchema.partial().parse(req.body)
+    if (body.name !== undefined && !/\p{L}/u.test(body.name)) {
+      throw new HttpError(400, 'Medicine name must contain letters.')
+    }
+    const existing = await Medicine.findOne({ _id: req.params.id, userId: req.user!.id, active: true })
+    if (!existing) throw new HttpError(404, 'Medicine not found.')
+
+    const nextStart = body.startDate ?? existing.startDate
+    const nextEnd = body.endDate === '' ? '' : body.endDate ?? existing.endDate ?? ''
+    const startDt = parseCalendarDate(nextStart)
+    if (!startDt) throw new HttpError(400, 'Enter a valid start date.')
+    if (nextEnd) {
+      const endDt = parseCalendarDate(nextEnd)
+      if (!endDt) throw new HttpError(400, 'Enter a valid end date.')
+      if (endDt.getTime() < startDt.getTime()) {
+        throw new HttpError(400, 'End date cannot be earlier than start date.')
+      }
+    }
+
     const update: Record<string, unknown> = { ...body }
     if (body.times) update.times = Array.from(new Set(body.times)).sort()
     if (body.endDate === '') update.endDate = undefined
@@ -134,19 +201,7 @@ router.put('/:id', async (req, res, next) => {
     await syncMedicineReminders().catch(() => {})
 
     res.json({
-      medicine: {
-        id: med._id.toString(),
-        name: med.name,
-        dosage: med.dosage,
-        frequency: med.frequency,
-        times: med.times,
-        instructions: med.instructions,
-        startDate: med.startDate,
-        endDate: med.endDate || '',
-        refillDate: med.refillDate || '',
-        remainingDoses: med.remainingDoses ?? null,
-        remindersEnabled: med.remindersEnabled,
-      },
+      medicine: serializeMedicine(med),
     })
   } catch (err) {
     next(err)
@@ -244,6 +299,8 @@ router.post('/doses', async (req, res, next) => {
 router.post('/scan', aiRateLimiter, uploadMedicalDocument.single('file'), async (req, res, next) => {
   try {
     if (!req.file) throw new HttpError(400, 'Please upload a prescription or medicine strip photo/PDF.')
+    const binCheck = validateUploadedBinary(req.file.path, req.file.mimetype)
+    if (!binCheck.ok) throw new HttpError(400, binCheck.error || 'Unreadable upload.')
     const extractedText = await extractDocumentText(req.file.path, req.file.mimetype)
     const lang = typeof req.body?.lang === 'string' ? req.body.lang : 'en'
 
@@ -255,6 +312,7 @@ router.post('/scan', aiRateLimiter, uploadMedicalDocument.single('file'), async 
       sizeBytes: req.file.size,
       category: 'prescription',
       extractedText,
+      scanStatus: 'uploaded',
     })
 
     const scan = await scanPrescriptionOrMedicine({
@@ -264,13 +322,19 @@ router.post('/scan', aiRateLimiter, uploadMedicalDocument.single('file'), async 
       lang,
     })
 
+    doc.doctorName = scan.doctorName
+    doc.prescriptionDate = scan.prescriptionDate
+    doc.specialInstructions = scan.specialInstructions
+    doc.warnings = scan.warnings
+    doc.scanStatus = 'pending_review'
+    doc.extractedMedicines = scan.candidates
+    await doc.save()
+
     res.status(201).json({
-      document: {
-        id: doc._id.toString(),
-        name: doc.originalName,
-        date: doc.uploadedAt.toISOString().slice(0, 10),
-        category: doc.category,
-      },
+      document: serializePrescription(doc),
+      doctorName: scan.doctorName,
+      prescriptionDate: scan.prescriptionDate,
+      specialInstructions: scan.specialInstructions,
       candidates: scan.candidates,
       warnings: scan.warnings,
       requiresVerification: true,
@@ -280,9 +344,156 @@ router.post('/scan', aiRateLimiter, uploadMedicalDocument.single('file'), async 
   }
 })
 
+const confirmPrescriptionSchema = z.object({
+  confirmed: z.boolean(),
+  doctorName: z.string().trim().max(140).optional().default(''),
+  prescriptionDate: z.string().trim().max(40).optional().default(''),
+  specialInstructions: z.string().trim().max(500).optional().default(''),
+  medicines: z
+    .array(
+      z.object({
+        include: z.boolean().default(true),
+        name: z.string().trim().min(2, 'Enter the medicine name.').max(140),
+        strength: z.string().trim().max(80).optional().default(''),
+        dosage: z.string().trim().max(140).optional().default(''),
+        frequency: z.string().trim().max(80).optional().default('Daily'),
+        timingSlots: z.array(z.enum(['morning', 'afternoon', 'evening', 'bedtime'])).optional().default([]),
+        times: z.array(z.string().regex(/^\d{2}:\d{2}$/, 'Invalid time format (HH:MM).')).max(8).optional().default([]),
+        durationDays: z.number().int().min(1).max(365).nullable().optional().default(null),
+        startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+        endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).or(z.literal('')).optional(),
+        instructions: z.string().trim().max(300).optional().default(''),
+        remindersEnabled: z.boolean().optional().default(true),
+        confidence: z.enum(['high', 'uncertain']).optional().default('uncertain'),
+        uncertainFields: z.array(z.string()).optional().default([]),
+        verifiedByUser: z.boolean().optional().default(false),
+      }),
+    )
+    .max(15),
+})
+
+router.post('/prescriptions/:id/confirm', async (req, res, next) => {
+  try {
+    const body = confirmPrescriptionSchema.parse(req.body)
+    if (!body.confirmed) {
+      throw new HttpError(400, 'Please review and confirm the prescription details before saving reminders.')
+    }
+
+    const userId = req.user!.id
+    const doc = await PrescriptionDocument.findOne({ _id: req.params.id, userId })
+    if (!doc) throw new HttpError(404, 'Prescription document not found.')
+
+    let cleanDoctorName = ''
+    if (body.doctorName) {
+      const drCheck = validatePersonName(body.doctorName, { label: 'Doctor name', required: false, allowTitlePrefix: true })
+      if (!drCheck.ok) throw new HttpError(400, drCheck.error || 'Invalid doctor name.')
+      cleanDoctorName = drCheck.normalized || ''
+    }
+
+    let cleanPrescDate = sanitizeText(body.prescriptionDate).slice(0, 40)
+    if (cleanPrescDate && /^\d{4}-\d{2}-\d{2}$/.test(cleanPrescDate)) {
+      const parsed = parseCalendarDate(cleanPrescDate)
+      if (!parsed) throw new HttpError(400, 'Enter a valid prescription date.')
+      if (parsed.getTime() > Date.now() + 86400000) {
+        throw new HttpError(400, 'Prescription date cannot be in the future.')
+      }
+      cleanPrescDate = body.prescriptionDate
+    }
+
+    const savedMedicines = []
+    const nextExtracted = []
+
+    for (const item of body.medicines) {
+      if (!/\p{L}/u.test(item.name)) {
+        throw new HttpError(400, `Medicine name "${item.name}" must contain letters.`)
+      }
+
+      const startStr = item.startDate || dateKey()
+      const startDt = parseCalendarDate(startStr)
+      if (!startDt) throw new HttpError(400, `Invalid start date for ${item.name}.`)
+
+      let computedEnd = item.endDate || ''
+      if (!computedEnd && item.durationDays) {
+        const endDt = new Date(startDt.getTime() + (item.durationDays - 1) * 86400000)
+        computedEnd = endDt.toISOString().slice(0, 10)
+      }
+      if (computedEnd) {
+        const endDt = parseCalendarDate(computedEnd)
+        if (!endDt) throw new HttpError(400, `Invalid end date for ${item.name}.`)
+        if (endDt.getTime() < startDt.getTime()) {
+          throw new HttpError(400, `End date cannot be earlier than start date for ${item.name}.`)
+        }
+      }
+
+      let savedMedicineId = undefined
+      if (item.include) {
+        if (item.remindersEnabled && !item.verifiedByUser && item.confidence === 'uncertain') {
+          throw new HttpError(400, `Confirm uncertain OCR details for "${item.name}" before enabling reminders.`)
+        }
+        const doseCombined = [item.strength.trim(), item.dosage.trim()].filter(Boolean).join(' · ')
+        if (!doseCombined) {
+          throw new HttpError(400, `Enter the dosage/strength for "${item.name}".`)
+        }
+        const times = Array.from(new Set(item.times)).sort()
+        if (times.length === 0) {
+          throw new HttpError(400, `Select at least one reminder timing for "${item.name}".`)
+        }
+
+        const med = await Medicine.create({
+          userId,
+          name: item.name,
+          dosage: doseCombined,
+          frequency: item.frequency || 'Daily',
+          times,
+          instructions: sanitizeText(item.instructions).slice(0, 300),
+          startDate: startStr,
+          endDate: computedEnd || undefined,
+          remindersEnabled: item.remindersEnabled,
+          prescriptionId: doc._id,
+        })
+        savedMedicineId = med._id
+        savedMedicines.push(serializeMedicine(med))
+      }
+
+      nextExtracted.push({
+        name: item.name,
+        strength: item.strength,
+        dosage: item.dosage,
+        frequency: item.frequency || 'Daily',
+        timingSlots: item.timingSlots,
+        times: Array.from(new Set(item.times)).sort(),
+        durationDays: item.durationDays ?? null,
+        instructions: sanitizeText(item.instructions).slice(0, 300),
+        confidence: item.verifiedByUser ? ('high' as const) : item.confidence,
+        uncertainFields: item.verifiedByUser ? [] : item.uncertainFields,
+        savedMedicineId,
+      })
+    }
+
+    doc.doctorName = cleanDoctorName
+    doc.prescriptionDate = cleanPrescDate
+    doc.specialInstructions = sanitizeText(body.specialInstructions).slice(0, 500)
+    doc.scanStatus = 'verified'
+    doc.confirmedAt = new Date()
+    doc.extractedMedicines = nextExtracted
+    await doc.save()
+
+    await syncMedicineReminders().catch(() => {})
+
+    res.json({
+      prescription: serializePrescription(doc),
+      savedMedicines,
+    })
+  } catch (err) {
+    next(err)
+  }
+})
+
 router.post('/prescriptions', uploadMedicalDocument.single('file'), async (req, res, next) => {
   try {
     if (!req.file) throw new HttpError(400, 'Please attach a PDF, PNG, or JPG file.')
+    const binCheck = validateUploadedBinary(req.file.path, req.file.mimetype)
+    if (!binCheck.ok) throw new HttpError(400, binCheck.error || 'Unreadable upload.')
     const extractedText = await extractDocumentText(req.file.path, req.file.mimetype)
 
     const doc = await PrescriptionDocument.create({
@@ -293,16 +504,31 @@ router.post('/prescriptions', uploadMedicalDocument.single('file'), async (req, 
       sizeBytes: req.file.size,
       category: 'prescription',
       extractedText,
+      scanStatus: 'uploaded',
     })
 
     res.status(201).json({
-      prescription: {
-        id: doc._id.toString(),
-        name: doc.originalName,
-        date: doc.uploadedAt.toISOString().slice(0, 10),
-        category: doc.category,
-      },
+      prescription: serializePrescription(doc),
     })
+  } catch (err) {
+    next(err)
+  }
+})
+
+router.get('/prescriptions/:id/file', async (req, res, next) => {
+  try {
+    const doc = await PrescriptionDocument.findOne({ _id: req.params.id, userId: req.user!.id }).lean()
+    if (!doc) throw new HttpError(404, 'Document not found.')
+
+    const fullPath = path.resolve(env.UPLOAD_DIR, doc.storedFilename)
+    if (!fullPath.startsWith(env.UPLOAD_DIR) || !fs.existsSync(fullPath)) {
+      throw new HttpError(404, 'File binary is unavailable on disk.')
+    }
+
+    res.setHeader('Content-Type', doc.mimeType)
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    res.setHeader('Content-Disposition', `inline; filename="${doc.originalName.replace(/"/g, '')}"`)
+    fs.createReadStream(fullPath).pipe(res)
   } catch (err) {
     next(err)
   }
@@ -319,6 +545,7 @@ router.get('/prescriptions/:id/download', async (req, res, next) => {
     }
 
     res.setHeader('Content-Type', doc.mimeType)
+    res.setHeader('X-Content-Type-Options', 'nosniff')
     res.setHeader('Content-Disposition', `attachment; filename="${doc.originalName.replace(/"/g, '')}"`)
     fs.createReadStream(fullPath).pipe(res)
   } catch (err) {

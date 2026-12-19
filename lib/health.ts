@@ -47,6 +47,8 @@ export type Profile = {
   gender: string
   phone?: string
   email?: string
+  address?: string
+  pinCode?: string
   location: string
   language: string
   preferredLanguage?: string
@@ -104,6 +106,8 @@ export const EMPTY_PROFILE: Profile = {
   dob: '',
   age: '',
   gender: '',
+  address: '',
+  pinCode: '',
   location: '',
   language: 'English',
   preferredLanguage: 'en',
@@ -149,6 +153,7 @@ export type Medicine = {
   refillDate?: string
   remainingDoses?: number | null
   remindersEnabled?: boolean
+  prescriptionId?: string
 }
 
 export type DoseStatus = 'taken' | 'missed' | 'snoozed'
@@ -272,7 +277,8 @@ export type Appointment = {
   time: string
   mode: 'In-clinic' | 'Video'
   reason: string
-  status?: 'requested' | 'rescheduled' | 'cancelled'
+  status?: 'requested' | 'confirmed' | 'in_consultation' | 'completed' | 'rescheduled' | 'cancelled'
+  doctorNote?: string
   referenceCode?: string
 }
 
@@ -286,11 +292,36 @@ export type AppNotification = {
   createdAt: string
 }
 
+export type PrescriptionTimingSlot = 'morning' | 'afternoon' | 'evening' | 'bedtime'
+
+export type ExtractedPrescriptionMedicine = {
+  name: string
+  strength: string
+  dosage: string
+  frequency: string
+  timingSlots: PrescriptionTimingSlot[]
+  times: string[]
+  durationDays: number | null
+  instructions: string
+  confidence: 'high' | 'uncertain'
+  uncertainFields: string[]
+  savedMedicineId?: string
+}
+
 export type PrescriptionItem = {
   id: string
   name: string
   date: string
   category?: 'prescription' | 'report'
+  mimeType?: string
+  sizeBytes?: number
+  doctorName?: string
+  prescriptionDate?: string
+  specialInstructions?: string
+  warnings?: string[]
+  scanStatus?: 'uploaded' | 'pending_review' | 'verified'
+  confirmedAt?: string
+  extractedMedicines?: ExtractedPrescriptionMedicine[]
 }
 
 export type SymptomAssessmentItem = {

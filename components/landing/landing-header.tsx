@@ -18,8 +18,8 @@ export function LandingHeader() {
     { href: '#privacy', label: t('nav.privacy') },
   ]
   return (
-    <header className="sticky top-0 z-40 border-b border-border/60 bg-background/85 backdrop-blur-md">
-      <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-5 md:h-20 md:px-8">
+    <header className="safe-area-pt sticky top-0 z-40 border-b border-border/60 bg-background/85 backdrop-blur-md">
+      <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-3 px-4 sm:px-5 md:h-20 md:px-8">
         <Logo />
         <nav aria-label="Main" className="hidden items-center gap-8 lg:flex">
           {links.map((l) => (

@@ -3,6 +3,8 @@ import { z } from 'zod'
 import { env } from '../config/env'
 import { requireAuth } from '../middleware/auth'
 import { Doctor } from '../models/Doctor'
+import { HttpError } from '../middleware/errorHandler'
+import { validateLatLng } from '../../lib/validation'
 import {
   computeRoute,
   describeCoordinates,
@@ -107,6 +109,9 @@ router.get('/places', requireAuth, async (req, res, next) => {
       })
       .parse(req.query)
 
+    const coordCheck = validateLatLng(query.lat, query.lng)
+    if (!coordCheck.ok) throw new HttpError(400, coordCheck.error || 'Invalid GPS coordinates.')
+
     const places = await searchNearbyHealthcare({
       lat: query.lat,
       lng: query.lng,
@@ -195,6 +200,10 @@ router.post('/route', requireAuth, async (req, res, next) => {
         travelMode: z.enum(['DRIVE', 'WALK', 'TWO_WHEELER']).optional().default('DRIVE'),
       })
       .parse(req.body)
+
+    const origCheck = validateLatLng(body.originLat, body.originLng)
+    const destCheck = validateLatLng(body.destLat, body.destLng)
+    if (!origCheck.ok || !destCheck.ok) throw new HttpError(400, 'Invalid origin or destination coordinates.')
 
     const route = await computeRoute(body)
     res.json({ route })

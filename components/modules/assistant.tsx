@@ -32,6 +32,7 @@ import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { PictogramBadge } from '@/components/healix/pictograms'
 import { Btn, Card, Chip, Field, Modal, Tabs, inputClass } from '@/components/healix/ui'
+import { speakOutLoud, stopSpeech } from '@/lib/alarm'
 import { ApiError, apiFetch } from '@/lib/api'
 import { EMERGENCY_RE } from '@/lib/assistant'
 import { EMERGENCY_NUMBERS } from '@/lib/demo-data'
@@ -136,9 +137,7 @@ export function Assistant() {
   useEffect(() => {
     return () => {
       recognitionRef.current?.stop()
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel()
-      }
+      stopSpeech()
     }
   }, [])
 
@@ -195,9 +194,7 @@ export function Assistant() {
   }
 
   function stopSpeaking() {
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel()
-    }
+    stopSpeech()
     setSpeakingIdx(null)
   }
 
@@ -205,21 +202,16 @@ export function Assistant() {
     if (voiceMuted) {
       setVoiceMuted(false)
     }
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      toast.error(tr('Text-to-speech playback is not supported in this browser.'))
-      return
-    }
     if (speakingIdx === idx) {
       stopSpeaking()
       return
     }
-    window.speechSynthesis.cancel()
-    const utter = new SpeechSynthesisUtterance(text)
-    utter.lang = langMeta.speechLang
-    utter.onend = () => setSpeakingIdx(null)
-    utter.onerror = () => setSpeakingIdx(null)
     setSpeakingIdx(idx)
-    window.speechSynthesis.speak(utter)
+    const ok = speakOutLoud(text, langMeta.speechLang || 'en-IN', () => setSpeakingIdx(null))
+    if (!ok) {
+      setSpeakingIdx(null)
+      toast.error(tr('Voice playback is unavailable on this device.'))
+    }
   }
 
   async function send(text: string) {
@@ -249,14 +241,14 @@ export function Assistant() {
     const f = e.target.files?.[0]
     e.target.value = ''
     if (!f) return
-    if (f.size > 10 * 1024 * 1024) return toast.error('File is larger than 10 MB')
-    if (!/\.(pdf|png|jpe?g)$/i.test(f.name)) return toast.error('Please upload a PDF, PNG or JPG')
+    if (f.size > 10 * 1024 * 1024) return toast.error(tr('File is larger than 10 MB'))
+    if (!/\.(pdf|png|jpe?g)$/i.test(f.name)) return toast.error(tr('Please upload a PDF, PNG or JPG'))
     setUploading(true)
     const doc = await uploadDocument(f, 'report')
     setUploading(false)
     if (doc) {
       setAttachment({ id: doc.id, name: doc.name })
-      toast.success('Report uploaded securely', { description: 'Ready for AI analysis and saved in your records.' })
+      toast.success(tr('Report uploaded securely'), { description: tr('Ready for AI analysis and saved in your records.') })
     }
   }
 
@@ -264,7 +256,7 @@ export function Assistant() {
     if (!active) return
     await deleteConversation(active.id)
     setActiveId(null)
-    toast('Conversation cleared')
+    toast(tr('Conversation cleared'))
   }
 
   const history = (
@@ -273,15 +265,15 @@ export function Assistant() {
         <MessageSquarePlus /> {t('ai.newChat')}
       </Btn>
       <p className="px-1 pt-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">{t('ai.history')}</p>
-      {chats.length === 0 && <p className="px-1 text-sm text-muted-foreground">No conversations yet.</p>}
+      {chats.length === 0 && <p className="px-1 text-sm text-muted-foreground">{tr('No conversations yet.')}</p>}
       <ul className="flex flex-col gap-1">
         {chats.map((c) => (
           <li key={c.id} className="group flex items-center gap-1">
             <button type="button" onClick={() => { setActiveId(c.id); setShowHistory(false) }} className={cn('flex min-w-0 flex-1 cursor-pointer flex-col rounded-xl px-3 py-2 text-left transition', c.id === activeId ? 'bg-secondary' : 'hover:bg-muted')}>
               <span className="truncate text-sm font-medium text-foreground">{c.title}</span>
-              <span className="text-xs text-muted-foreground">{new Date(c.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })} · {c.messages.length} messages</span>
+              <span className="text-xs text-muted-foreground">{new Date(c.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })} · {c.messages.length} {tr('messages')}</span>
             </button>
-            <button type="button" onClick={async () => { await deleteConversation(c.id); if (c.id === activeId) setActiveId(null); toast('Conversation deleted') }} className="flex size-8 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-100 hover:bg-muted hover:text-destructive lg:opacity-0 lg:group-hover:opacity-100 lg:focus:opacity-100" aria-label={`Delete ${c.title}`}>
+            <button type="button" onClick={async () => { await deleteConversation(c.id); if (c.id === activeId) setActiveId(null); toast(tr('Conversation deleted')) }} className="flex size-8 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-100 hover:bg-muted hover:text-destructive lg:opacity-0 lg:group-hover:opacity-100 lg:focus:opacity-100" aria-label={`Delete ${c.title}`}>
               <Trash2 className="size-3.5" />
             </button>
           </li>
@@ -321,12 +313,14 @@ export function Assistant() {
     recordsToBring: string[]
     redFlagsToMention: string[]
   } | null>(null)
+  const [mobileEmergencyOpen, setMobileEmergencyOpen] = useState(false)
 
   async function runPatternDetection() {
     setPatternBusy(true)
     try {
       const res = await apiFetch<NonNullable<typeof patternData>>('/api/assistant/patterns', {
         method: 'POST',
+        timeoutMs: 45000,
         json: { lang },
       })
       setPatternData(res)
@@ -345,6 +339,7 @@ export function Assistant() {
     try {
       const res = await apiFetch<NonNullable<typeof mythResult>>('/api/assistant/myth-buster', {
         method: 'POST',
+        timeoutMs: 45000,
         json: { claim, lang },
       })
       setMythResult(res)
@@ -360,6 +355,7 @@ export function Assistant() {
     try {
       const res = await apiFetch<NonNullable<typeof prepResult>>('/api/assistant/doctor-prep', {
         method: 'POST',
+        timeoutMs: 45000,
         json: { visitGoal: visitGoal.trim() || undefined, conversationId: active?.id, lang },
       })
       setPrepResult(res)
@@ -375,6 +371,7 @@ export function Assistant() {
     try {
       const res = await apiFetch<{ summary: string }>('/api/assistant/consultation-summary', {
         method: 'POST',
+        timeoutMs: 45000,
         json: { conversationId: active?.id, lang },
       })
       setSummaryText(res.summary)
@@ -387,22 +384,29 @@ export function Assistant() {
   }
 
   return (
-    <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="flex flex-col gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-secondary px-3 py-1 text-xs font-medium text-primary">
-              <Sparkles className="size-3.5" /> Gemini AI · {data.profile.consent?.aiContextGranted ? 'Personalised context on' : 'Profile sharing off'}
+    <div className="flex w-full min-w-0 flex-col gap-3 sm:gap-6">
+      <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between sm:gap-4">
+        <div className="flex min-w-0 flex-col gap-1 sm:gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-secondary px-2.5 py-0.5 text-[11px] font-medium text-primary sm:px-3 sm:py-1 sm:text-xs">
+              <Sparkles className="size-3 sm:size-3.5" /> Gemini AI · {tr(data.profile.consent?.aiContextGranted ? 'Context on' : 'Sharing off')}
             </span>
             {linkedAssessment && (
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-accent/25 px-3 py-1 text-xs font-medium text-accent-foreground">
-                Linked check: {linkedAssessment.regions.map(getRegionLabel).join(', ')}
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-accent/25 px-2.5 py-0.5 text-[11px] font-medium text-accent-foreground sm:px-3 sm:py-1 sm:text-xs">
+                {tr('Linked')}: {linkedAssessment.regions.map((r) => tr(getRegionLabel(r))).join(', ')}
               </span>
             )}
+            <button
+              type="button"
+              onClick={() => setMobileEmergencyOpen((v) => !v)}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-destructive/30 bg-destructive/10 px-2.5 py-0.5 text-[11px] font-semibold text-destructive lg:hidden"
+            >
+              <AlertTriangle className="size-3" /> {tr('SOS / Help')}
+            </button>
           </div>
-          <h1 className="text-display text-4xl text-primary md:text-5xl">{t('ai.title')}</h1>
+          <h1 className="text-display break-words text-2xl text-primary sm:text-4xl md:text-5xl">{t('ai.title')}</h1>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex w-full min-w-0 flex-wrap items-center gap-1.5 sm:w-auto sm:gap-2">
           {speakingIdx !== null && (
             <Btn variant="outline" size="sm" onClick={stopSpeaking}>
               <VolumeX /> {t('ai.ttsStop')}
@@ -455,8 +459,8 @@ export function Assistant() {
       <div className="grid gap-5 lg:grid-cols-[260px_1fr_260px]">
         <aside className="hidden lg:block">{history}</aside>
 
-        <Card className="flex h-[min(70dvh,680px)] min-w-0 flex-col p-0 md:p-0">
-          <div ref={scrollRef} className="flex flex-1 flex-col gap-5 overflow-y-auto p-5 md:p-7" aria-live="polite">
+        <Card className="flex h-[calc(100dvh-15.5rem)] min-h-[410px] max-h-[680px] min-w-0 flex-col p-0 sm:h-[min(70dvh,680px)] md:p-0">
+          <div ref={scrollRef} className="flex flex-1 flex-col gap-4 overflow-y-auto p-3.5 sm:gap-5 sm:p-5 md:p-7" aria-live="polite">
             {messages.length === 0 ? (
               <div className="m-auto flex max-w-md flex-col items-center gap-5 text-center">
                 <PictogramBadge name="assistant" size="xl" animate />
@@ -487,7 +491,7 @@ export function Assistant() {
                 {emergency && (
                   <div role="alert" className="flex items-start gap-3 rounded-2xl border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive">
                     <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-                    <span>If this is happening now, call <a href="tel:112" className="font-semibold underline">112</a> or <a href="tel:108" className="font-semibold underline">108</a> immediately.</span>
+                    <span>{tr('If this is happening now, call 112 or 108 immediately.')} (<a href="tel:112" className="font-semibold underline">112</a> / <a href="tel:108" className="font-semibold underline">108</a>)</span>
                   </div>
                 )}
                 {messages.map((m, i) => {
@@ -544,7 +548,7 @@ export function Assistant() {
                 {typing && (
                   <div className="flex items-center gap-3">
                     <PictogramBadge name="assistant" size="sm" />
-                    <div className="flex gap-1 rounded-3xl bg-secondary/60 px-5 py-4" aria-label="Healix is typing">
+                    <div className="flex gap-1 rounded-3xl bg-secondary/60 px-5 py-4" aria-label={tr('Healix is typing')}>
                       {[0, 1, 2].map((i) => (
                         <motion.span key={i} className="size-1.5 rounded-full bg-primary" animate={{ opacity: [0.3, 1, 0.3] }} transition={{ duration: 1, repeat: Infinity, delay: i * 0.15 }} />
                       ))}
@@ -617,7 +621,7 @@ export function Assistant() {
           </form>
         </Card>
 
-        <aside className="flex flex-col gap-4">
+        <aside className={cn('flex-col gap-4', mobileEmergencyOpen ? 'flex' : 'hidden lg:flex')}>
           <Card className="flex flex-col gap-3 border-destructive/20 bg-destructive/5">
             <p className="flex items-center gap-2 font-medium text-destructive"><AlertTriangle className="size-4" /> {t('ai.emergencyTitle')}</p>
             <p className="text-sm leading-relaxed text-foreground">{t('ai.emergencySub')}</p>
@@ -648,38 +652,38 @@ export function Assistant() {
       )}
 
       {assistantTab === 'patterns' && (
-        <Card className="flex flex-col gap-5">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div>
+        <Card className="flex w-full min-w-0 flex-col gap-4 sm:gap-5">
+          <div className="flex flex-wrap items-start justify-between gap-3 sm:gap-4">
+            <div className="min-w-0 flex-1">
               <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-primary">
                 {tr('Behavioral & Health Intelligence')}
               </p>
-              <h2 className="font-serif text-2xl text-primary">{tr('Health Pattern Detection')}</h2>
-              <p className="mt-1 text-sm text-muted-foreground">
+              <h2 className="break-words font-serif text-xl text-primary sm:text-2xl">{tr('Health Pattern Detection')}</h2>
+              <p className="mt-1 break-words text-xs leading-relaxed text-muted-foreground sm:text-sm">
                 {tr('Detects habits and correlations across your hydration, sleep, meals, medicines, and symptom logs.')}
               </p>
             </div>
-            <Btn type="button" disabled={patternBusy} onClick={runPatternDetection}>
+            <Btn type="button" disabled={patternBusy} onClick={runPatternDetection} className="w-full sm:w-auto">
               {patternBusy ? <Loader2 className="size-4 animate-spin" /> : <TrendingUp className="size-4" />}
               {patternBusy ? tr('Detecting patterns...') : tr('Detect my health patterns')}
             </Btn>
           </div>
 
           {!patternData ? (
-            <div className="rounded-2xl border border-dashed border-border bg-secondary/20 p-8 text-center text-sm text-muted-foreground">
+            <div className="rounded-2xl border border-dashed border-border bg-secondary/20 p-5 text-center text-xs text-muted-foreground sm:p-8 sm:text-sm">
               {tr('Click "Detect my health patterns" to analyze your recent logs, sleep/hydration habits, and symptoms.')}
             </div>
           ) : (
-            <div className="flex flex-col gap-4">
-              <p className="rounded-2xl bg-secondary/45 px-4 py-3 text-sm leading-relaxed text-foreground">
+            <div className="flex min-w-0 flex-col gap-4">
+              <p className="break-words rounded-2xl bg-secondary/45 px-4 py-3 text-sm leading-relaxed text-foreground">
                 {patternData.overview}
               </p>
-              <div className="grid gap-3 md:grid-cols-2">
+              <div className="grid min-w-0 gap-3 md:grid-cols-2">
                 {patternData.patterns.map((p, idx) => (
                   <div
                     key={idx}
                     className={cn(
-                      'flex flex-col gap-2 rounded-2xl border p-4 text-xs',
+                      'flex min-w-0 flex-col gap-2 rounded-2xl border p-4 text-xs',
                       p.severity === 'attention'
                         ? 'border-destructive/30 bg-destructive/5'
                         : p.severity === 'positive'
@@ -687,15 +691,15 @@ export function Assistant() {
                           : 'border-border bg-card',
                     )}
                   >
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-semibold uppercase tracking-wider text-primary">{p.category}</span>
                       <span className="rounded-full bg-card px-2.5 py-0.5 text-[10px] font-semibold uppercase text-foreground">
                         {tr(p.severity === 'positive' ? 'Positive habit' : p.severity === 'attention' ? 'Needs attention' : 'Watch')}
                       </span>
                     </div>
-                    <p className="text-sm font-medium text-foreground">{p.pattern}</p>
-                    <p className="text-muted-foreground">{p.impact}</p>
-                    <p className="mt-auto rounded-xl bg-card px-3 py-2 font-medium text-primary">
+                    <p className="break-words text-sm font-medium text-foreground">{p.pattern}</p>
+                    <p className="break-words text-muted-foreground">{p.impact}</p>
+                    <p className="mt-auto break-words rounded-xl bg-card px-3 py-2 font-medium text-primary">
                       {tr('Suggested action')}: {p.action}
                     </p>
                   </div>
@@ -707,28 +711,33 @@ export function Assistant() {
       )}
 
       {assistantTab === 'myths' && (
-        <Card className="flex flex-col gap-5">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div>
+        <Card className="flex w-full min-w-0 flex-col gap-4 sm:gap-5">
+          <div className="flex flex-wrap items-start justify-between gap-3 sm:gap-4">
+            <div className="min-w-0 flex-1">
               <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-primary">
                 {tr('Evidence-Based Fact Check')}
               </p>
-              <h2 className="font-serif text-2xl text-primary">{tr('Health Myth Buster')}</h2>
-              <p className="mt-1 text-sm text-muted-foreground">
+              <h2 className="break-words font-serif text-xl text-primary sm:text-2xl">{tr('Health Myth Buster')}</h2>
+              <p className="mt-1 break-words text-xs leading-relaxed text-muted-foreground sm:text-sm">
                 {tr('Check common home remedies, diet claims, and health beliefs with clear science-backed explanations.')}
               </p>
             </div>
-            <ShieldCheck className="size-6 text-primary" />
+            <ShieldCheck className="size-6 shrink-0 text-primary" />
           </div>
 
-          <div className="flex flex-wrap gap-2">
+          <div className="flex w-full min-w-0 flex-wrap gap-2">
             {[
               'Drinking cold water causes fever or sore throat',
               'Skipping breakfast always helps weight loss',
               'Eating fruit at night turns straight into fat',
               'You must drink 8 glasses even if you eat watery foods',
             ].map((sample) => (
-              <Chip key={sample} active={mythClaim === sample} onClick={() => void runMythBuster(sample)}>
+              <Chip
+                key={sample}
+                active={mythClaim === sample}
+                onClick={() => void runMythBuster(sample)}
+                className="h-auto min-h-9 w-full justify-start rounded-2xl py-2 text-left leading-snug whitespace-normal break-words sm:w-auto sm:rounded-full sm:px-4"
+              >
                 {tr(sample)}
               </Chip>
             ))}
@@ -739,22 +748,22 @@ export function Assistant() {
               e.preventDefault()
               void runMythBuster()
             }}
-            className="flex flex-wrap gap-2"
+            className="flex w-full min-w-0 flex-col gap-2 sm:flex-row sm:flex-wrap"
           >
             <input
               value={mythClaim}
               onChange={(e) => setMythClaim(e.target.value)}
               placeholder={tr('Type any health myth or claim to verify...')}
-              className={cn(inputClass, 'min-w-[240px] flex-1')}
+              className={cn(inputClass, 'w-full min-w-0 sm:min-w-[240px] sm:flex-1')}
             />
-            <Btn type="submit" disabled={mythBusy}>
+            <Btn type="submit" disabled={mythBusy} className="w-full sm:w-auto">
               {mythBusy ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
               {tr('Verify claim')}
             </Btn>
           </form>
 
           {mythResult && (
-            <div className="flex flex-col gap-3 rounded-2xl border border-primary/20 bg-secondary/35 p-5">
+            <div className="flex w-full min-w-0 flex-col gap-3 rounded-2xl border border-primary/20 bg-secondary/35 p-4 sm:p-5">
               <div className="flex flex-wrap items-center gap-2">
                 <span
                   className={cn(
@@ -768,11 +777,11 @@ export function Assistant() {
                 >
                   {tr(mythResult.verdict)}
                 </span>
-                <p className="font-serif text-xl text-foreground">{mythResult.headline}</p>
+                <p className="min-w-0 flex-1 break-words font-serif text-lg text-foreground sm:text-xl">{mythResult.headline}</p>
               </div>
-              <p className="text-sm leading-relaxed text-muted-foreground">{mythResult.explanation}</p>
+              <p className="break-words text-sm leading-relaxed text-muted-foreground">{mythResult.explanation}</p>
               {mythResult.safeTakeaway && (
-                <p className="rounded-xl bg-card px-4 py-2.5 text-xs font-medium text-primary">
+                <p className="break-words rounded-xl bg-card px-4 py-2.5 text-xs font-medium text-primary">
                   {tr('Safe takeaway')}: {mythResult.safeTakeaway}
                 </p>
               )}
@@ -782,22 +791,22 @@ export function Assistant() {
       )}
 
       {assistantTab === 'prep' && (
-        <Card className="flex flex-col gap-5">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div>
+        <Card className="flex w-full min-w-0 flex-col gap-4 sm:gap-5">
+          <div className="flex flex-wrap items-start justify-between gap-3 sm:gap-4">
+            <div className="min-w-0 flex-1">
               <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-primary">
                 {tr('Consultation Checklist')}
               </p>
-              <h2 className="font-serif text-2xl text-primary">{tr('Doctor Visit Prep & Questions')}</h2>
-              <p className="mt-1 text-sm text-muted-foreground">
+              <h2 className="break-words font-serif text-xl text-primary sm:text-2xl">{tr('Doctor Visit Prep & Questions')}</h2>
+              <p className="mt-1 break-words text-xs leading-relaxed text-muted-foreground sm:text-sm">
                 {tr('Combines your profile, active medicines, symptoms, and recent chat into tailored questions to ask your doctor.')}
               </p>
             </div>
-            <ClipboardList className="size-6 text-primary" />
+            <ClipboardList className="size-6 shrink-0 text-primary" />
           </div>
 
-          <div className="flex flex-wrap gap-2">
-            <div className="min-w-[240px] flex-1">
+          <div className="flex w-full min-w-0 flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-end">
+            <div className="w-full min-w-0 sm:min-w-[240px] sm:flex-1">
               <Field label={tr('What is your upcoming visit for? (optional)')}>
                 <input
                   value={visitGoal}
@@ -808,7 +817,7 @@ export function Assistant() {
               </Field>
             </div>
             <div className="flex items-end">
-              <Btn type="button" disabled={prepBusy} onClick={runDoctorPrep}>
+              <Btn type="button" disabled={prepBusy} onClick={runDoctorPrep} className="w-full sm:w-auto">
                 {prepBusy ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
                 {prepBusy ? tr('Preparing checklist...') : tr('Generate Doctor Visit Prep')}
               </Btn>

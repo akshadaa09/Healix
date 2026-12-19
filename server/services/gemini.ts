@@ -15,14 +15,15 @@ function getClient(): GoogleGenAI {
       'AI_NOT_CONFIGURED',
     )
   }
-  return new GoogleGenAI({ apiKey: env.GEMINI_API_KEY, httpOptions: { timeout: 28000 } })
+  return new GoogleGenAI({ apiKey: env.GEMINI_API_KEY, httpOptions: { timeout: 9500 } })
 }
 
 const modelCooldownUntil = new Map<string, number>()
+let lastHealthyModel: string | null = null
 
 function isRetryableModelError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err)
-  return /429|resource_exhausted|quota|503|404|UNAVAILABLE|NOT_FOUND|overloaded|high demand|no longer available|timeout|aborted|ECONNRESET/i.test(msg)
+  return /429|resource_exhausted|quota|503|504|404|UNAVAILABLE|NOT_FOUND|DEADLINE_EXCEEDED|overloaded|high demand|no longer available|timeout|aborted|ECONNRESET/i.test(msg)
 }
 
 async function generateWithFallback(
@@ -30,10 +31,18 @@ async function generateWithFallback(
   buildRequest: (model: string) => Parameters<GoogleGenAI['models']['generateContent']>[0],
   validateText?: (text: string) => boolean,
 ) {
-  const now = Date.now()
+  const startedAt = Date.now()
+  const now = startedAt
   const candidates = Array.from(
-    new Set([env.GEMINI_MODEL, 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-2.5-flash', 'gemini-3.8-flash', 'gemini-2.5-pro']),
-  )
+    new Set([
+      ...(lastHealthyModel ? [lastHealthyModel] : []),
+      'gemini-2.5-flash',
+      env.GEMINI_MODEL,
+      'gemini-3.1-flash-lite',
+      'gemini-3.5-flash-lite',
+      'gemini-3.8-flash',
+    ]),
+  ).filter(Boolean)
   // Try healthy (non-cooled-down) models first so overloaded models don't slow down every request
   const healthy = candidates.filter((m) => (modelCooldownUntil.get(m) || 0) <= now)
   const cooled = candidates.filter((m) => (modelCooldownUntil.get(m) || 0) > now)
@@ -41,6 +50,7 @@ async function generateWithFallback(
 
   let lastErr: unknown
   for (const model of models) {
+    if (Date.now() - startedAt > 22000 && lastErr) break
     try {
       const res = await ai.models.generateContent(buildRequest(model))
       const txt = res.text?.trim() || ''
@@ -49,6 +59,7 @@ async function generateWithFallback(
         lastErr = new HttpError(502, 'AI returned an incomplete response. Please try again.')
         continue
       }
+      lastHealthyModel = model
       return res
     } catch (err) {
       lastErr = err
@@ -57,8 +68,9 @@ async function generateWithFallback(
       if (!isRetryableModelError(err)) {
         handleGeminiError(err)
       }
-      // Put transiently overloaded/quota-limited models in 3-minute cooldown
-      const cooldownMs = /404|NOT_FOUND|no longer available/i.test(msg) ? 30 * 60 * 1000 : 3 * 60 * 1000
+      if (lastHealthyModel === model) lastHealthyModel = null
+      // Put transiently overloaded/quota-limited models in cooldown
+      const cooldownMs = /404|NOT_FOUND|no longer available/i.test(msg) ? 30 * 60 * 1000 : 2 * 60 * 1000
       modelCooldownUntil.set(model, Date.now() + cooldownMs)
     }
   }
@@ -91,6 +103,9 @@ function handleGeminiError(err: unknown): never {
   if (/api.?key|permission|403|401|unauthenticated/i.test(msg)) {
     throw new HttpError(502, 'Gemini API key was rejected or lacks permission. Check GEMINI_API_KEY in .env.')
   }
+  if (/503|504|DEADLINE_EXCEEDED|UNAVAILABLE|high demand|overloaded|timeout|aborted/i.test(msg)) {
+    throw new HttpError(503, 'AI model is temporarily busy or slow to respond. Please try sending your message again.')
+  }
   throw new HttpError(502, 'AI service is currently unavailable. Please try again shortly.')
 }
 
@@ -120,12 +135,58 @@ export const LANGUAGE_NAMES: Record<string, string> = {
   ur: 'Urdu (Perso-Arabic Nastaliq script)',
 }
 
-function languageInstruction(lang: string): string {
-  const name = LANGUAGE_NAMES[lang] || 'English'
-  if (lang === 'en') {
-    return 'Respond in clear, warm, accessible English.'
+function detectExplicitOrScriptLang(text: string, fallbackLang: string): string {
+  const raw = (text || '').trim()
+  if (!raw) return fallbackLang
+
+  const explicitMatches: Array<[RegExp, string]> = [
+    [/\b(?:in|speak|reply\s+in|answer\s+in)\s+assamese\b|অসমীয়া/i, 'as'],
+    [/\b(?:in|speak|reply\s+in|answer\s+in)\s+marathi\b|मराठीत|मराठी मध्ये/i, 'mr'],
+    [/\b(?:in|speak|reply\s+in|answer\s+in)\s+hindi\b|हिंदी में|हिन्दी में/i, 'hi'],
+    [/\b(?:in|speak|reply\s+in|answer\s+in)\s+bengali\b|বাংলায়/i, 'bn'],
+    [/\b(?:in|speak|reply\s+in|answer\s+in)\s+tamil\b|தமிழில்/i, 'ta'],
+    [/\b(?:in|speak|reply\s+in|answer\s+in)\s+telugu\b|తెలుగులో/i, 'te'],
+    [/\b(?:in|speak|reply\s+in|answer\s+in)\s+gujarati\b|ગુજરાતીમાં/i, 'gu'],
+    [/\b(?:in|speak|reply\s+in|answer\s+in)\s+kannada\b|ಕನ್ನಡದಲ್ಲಿ/i, 'kn'],
+    [/\b(?:in|speak|reply\s+in|answer\s+in)\s+malayalam\b|മലയാളത്തിൽ/i, 'ml'],
+    [/\b(?:in|speak|reply\s+in|answer\s+in)\s+punjabi\b|ਪੰਜਾਬੀ/i, 'pa'],
+    [/\b(?:in|speak|reply\s+in|answer\s+in)\s+odia\b|ଓଡ଼ିଆ/i, 'or'],
+    [/\b(?:in|speak|reply\s+in|answer\s+in)\s+urdu\b|اردو/i, 'ur'],
+    [/\b(?:in|speak|reply\s+in|answer\s+in)\s+english\b/i, 'en'],
+  ]
+  for (const [rx, code] of explicitMatches) {
+    if (rx.test(raw)) return code
   }
-  return `STRICT LANGUAGE REQUIREMENT: You MUST respond naturally and completely in ${name} using its standard script and simple everyday words. Even if the user writes in English or another language, respond in ${name} unless the user explicitly asks you to switch response language. Explain any medical terms clearly in ${name}.`
+
+  // Distinct Assamese characters (ৰ, ৱ) identify Assamese even if UI is on another language
+  if (/[ৰৱ]/.test(raw)) return 'as'
+  if (/[\u0980-\u09FF]/.test(raw)) return ['as', 'bn', 'mni'].includes(fallbackLang) ? fallbackLang : 'bn'
+  if (/[\u0900-\u097F]/.test(raw)) {
+    if (['mr', 'hi', 'ne', 'sa', 'mai', 'doi', 'kok', 'brx'].includes(fallbackLang)) return fallbackLang
+    if (/\b(आहे|नाही|माझं|मला|तुम्ही|करू|काय|कसं)\b/.test(raw)) return 'mr'
+    return 'hi'
+  }
+  if (/[\u0B80-\u0BFF]/.test(raw)) return 'ta'
+  if (/[\u0C00-\u0C7F]/.test(raw)) return 'te'
+  if (/[\u0A80-\u0AFF]/.test(raw)) return 'gu'
+  if (/[\u0C80-\u0CFF]/.test(raw)) return 'kn'
+  if (/[\u0D00-\u0D7F]/.test(raw)) return 'ml'
+  if (/[\u0A00-\u0A7F]/.test(raw)) return 'pa'
+  if (/[\u0B00-\u0B7F]/.test(raw)) return 'or'
+  if (/[\u0600-\u06FF]/.test(raw)) return ['ur', 'ks', 'sd'].includes(fallbackLang) ? fallbackLang : 'ur'
+  if (/[\uABC0-\uABFF]/.test(raw)) return 'mni'
+  if (/[\u1C50-\u1C7F]/.test(raw)) return 'sat'
+
+  return fallbackLang
+}
+
+function languageInstruction(lang: string, userMessageHint?: string): string {
+  const effectiveLang = userMessageHint ? detectExplicitOrScriptLang(userMessageHint, lang) : lang
+  const name = LANGUAGE_NAMES[effectiveLang] || 'English'
+  if (effectiveLang === 'en') {
+    return 'Respond in clear, warm, accessible English. If the user writes in another Indian language script (or asks for a specific language), reply in that same language and script.'
+  }
+  return `STRICT LANGUAGE REQUIREMENT: You MUST respond naturally and completely in ${name} using its standard script and simple everyday words. Do NOT switch back to English even if the prompt, attachment, or user query is written in English — write your entire response in ${name} (only switch if the user explicitly asks to reply in another language). Explain any medical terms clearly in ${name}.`
 }
 
 function buildProfileSummary(profile: Partial<IUserProfile> | null): string {
@@ -175,7 +236,7 @@ STRICT SAFETY & CLINICAL RULES:
 3. NEVER prescribe medications or tell a user to start, stop, or change prescription medication dosages.
 4. NEVER invent medical facts, lab reference ranges, or report values. If a value is missing or unreadable, say so honestly.
 5. NEVER assume an unknown or unrecorded health metric is normal.
-6. Understand Indian languages naturally. ${languageInstruction(params.lang)}
+6. Understand all Indian languages naturally. ${languageInstruction(params.lang, latest)}
 7. Explain any medical jargon in simple everyday words.
 8. If the user describes emergency warning signs (chest pain, difficulty breathing, sudden weakness/numbness, severe bleeding, seizures, poisoning, suicidal thoughts), IMMEDIATELY advise calling emergency services (112 or 108 in India) or going to the nearest emergency room right away.
 
@@ -187,6 +248,9 @@ ${
     ? `\nUPLOADED REPORT (${params.attachment.originalName}) EXTRACTED TEXT:\n${params.attachment.extractedText.slice(0, 8000)}`
     : ''
 }`
+
+  const effectiveLang = detectExplicitOrScriptLang(latest, params.lang)
+  const effectiveLangName = LANGUAGE_NAMES[effectiveLang] || 'English'
 
   const contents = params.messages.slice(-14).map((m, idx, arr) => {
     const isLast = idx === arr.length - 1
@@ -201,6 +265,11 @@ ${
       const b64 = fs.readFileSync(params.attachment.filePath).toString('base64')
       parts.push({
         inlineData: { data: b64, mimeType: params.attachment.mimeType },
+      })
+    }
+    if (isLast && m.role === 'user' && effectiveLang !== 'en') {
+      parts.push({
+        text: `\n[System Reminder: Reply strictly and completely in ${effectiveLangName} using its native script.]`,
       })
     }
     return {
@@ -900,13 +969,26 @@ STRICT SAFETY RULES:
   }
 }
 
+export type PrescriptionTimingSlot = 'morning' | 'afternoon' | 'evening' | 'bedtime'
+
+const TIMING_SLOT_DEFAULT_TIME: Record<PrescriptionTimingSlot, string> = {
+  morning: '08:00',
+  afternoon: '13:00',
+  evening: '18:00',
+  bedtime: '22:00',
+}
+
 export interface ScannedMedicineCandidate {
   name: string
   strength: string
   dosage: string
   frequency: string
+  timingSlots: PrescriptionTimingSlot[]
+  times: string[]
+  durationDays: number | null
   instructions: string
   confidence: 'high' | 'uncertain'
+  uncertainFields: string[]
 }
 
 export async function scanPrescriptionOrMedicine(params: {
@@ -915,44 +997,62 @@ export async function scanPrescriptionOrMedicine(params: {
   extractedText?: string
   lang: string
 }): Promise<{
+  doctorName: string
+  prescriptionDate: string
+  specialInstructions: string
   candidates: ScannedMedicineCandidate[]
   warnings: string[]
 }> {
   const ai = getClient()
 
   const prompt = `Inspect the attached prescription or medicine strip/box carefully.
-Extract ONLY the medicines and details that are clearly readable.
+Extract ONLY the medicines and prescription details that are clearly readable.
 STRICT SAFETY RULES:
-1. NEVER guess illegible handwriting, blurry text, or cut-off labels.
-2. NEVER invent a strength or dosage that is not clearly visible. If uncertain, set confidence to "uncertain" and leave unclear fields blank or mark "[unclear]".
-3. Do NOT recommend changing prescribed dosages.
+1. NEVER guess illegible handwriting, blurry text, faded ink, or cut-off labels.
+2. NEVER invent a medicine name, strength, dosage, duration, doctor name, or date that is not clearly visible. Leave unreadable or missing fields as empty string "" or null.
+3. For any medicine where ANY field is uncertain or missing on the prescription, set "confidence": "uncertain" and include those exact field keys in "uncertainFields" from ["name", "strength", "dosage", "frequency", "timing", "duration", "instructions"].
+4. Map clearly printed intake timings into "timingSlots" using ["morning", "afternoon", "evening", "bedtime"] (for example: OD/morning -> ["morning"], BD -> ["morning", "evening"], TDS -> ["morning", "afternoon", "evening"], HS/bedtime -> ["bedtime"]). Leave "timingSlots" as [] if timing is not printed.
+5. Extract "durationDays" ONLY if a clear duration (e.g., "5 days", "x 7d", "10 days", "2 weeks" -> 14) is printed; otherwise null.
+6. Extract "doctorName", "prescriptionDate" (YYYY-MM-DD if possible, else exact readable date or ""), and "specialInstructions" (dietary/follow-up notes on prescription) ONLY if readable.
+7. Do NOT recommend or modify prescribed dosages.
 ${languageInstruction(params.lang)}
 
 ${params.extractedText ? `Extracted PDF text:\n${params.extractedText.slice(0, 8000)}` : ''}
 
 Return STRICT JSON (no markdown fences):
 {
+  "doctorName": "",
+  "prescriptionDate": "",
+  "specialInstructions": "",
   "candidates": [
     {
       "name": "Medicine name",
       "strength": "e.g. 500 mg (or empty if unreadable)",
-      "dosage": "e.g. 1 tablet",
-      "frequency": "Daily | Twice daily | Weekly | As needed",
+      "dosage": "e.g. 1 tablet (or empty if unreadable)",
+      "frequency": "Daily | Twice daily | Three times daily | Bedtime | Weekly | As needed | ",
+      "timingSlots": ["morning"],
+      "durationDays": 5,
       "instructions": "e.g. After food",
-      "confidence": "high" | "uncertain"
+      "confidence": "high" | "uncertain",
+      "uncertainFields": []
     }
   ],
   "warnings": ["Any readability warning or note for the user to verify with their pharmacist/doctor"]
 }`
 
   const parts: Array<{ text?: string; inlineData?: { data: string; mimeType: string } }> = [{ text: prompt }]
-  if (params.mimeType.startsWith('image/') && fs.existsSync(params.filePath)) {
-    parts.push({
-      inlineData: {
-        data: fs.readFileSync(params.filePath).toString('base64'),
-        mimeType: params.mimeType,
-      },
-    })
+  const isImage = params.mimeType.startsWith('image/')
+  const isPdf = params.mimeType === 'application/pdf'
+  if ((isImage || isPdf) && fs.existsSync(params.filePath)) {
+    const stat = fs.statSync(params.filePath)
+    if (stat.size <= 9 * 1024 * 1024) {
+      parts.push({
+        inlineData: {
+          data: fs.readFileSync(params.filePath).toString('base64'),
+          mimeType: params.mimeType,
+        },
+      })
+    }
   }
 
   let response
@@ -963,7 +1063,7 @@ Return STRICT JSON (no markdown fences):
       config: {
         responseMimeType: 'application/json',
         temperature: 0.1,
-        maxOutputTokens: 2000,
+        maxOutputTokens: 2600,
       },
     }))
   } catch (err) {
@@ -972,23 +1072,85 @@ Return STRICT JSON (no markdown fences):
 
   try {
     const parsed = JSON.parse(extractJsonObject(response.text?.trim() || '{}')) as {
+      doctorName?: string
+      prescriptionDate?: string
+      specialInstructions?: string
       candidates?: Array<Partial<ScannedMedicineCandidate>>
       warnings?: string[]
     }
-    const candidates: ScannedMedicineCandidate[] = (parsed.candidates || [])
-      .filter((c) => c.name && String(c.name).trim())
-      .slice(0, 12)
-      .map((c) => ({
-        name: String(c.name || '').trim(),
-        strength: String(c.strength || '').trim(),
-        dosage: String(c.dosage || '').trim(),
-        frequency: String(c.frequency || 'Daily').trim(),
-        instructions: String(c.instructions || '').trim(),
-        confidence: c.confidence === 'high' ? 'high' : 'uncertain',
-      }))
 
-    const warnings = Array.isArray(parsed.warnings) ? parsed.warnings.map(String).slice(0, 5) : []
-    return { candidates, warnings }
+    const allowedSlots = new Set<PrescriptionTimingSlot>(['morning', 'afternoon', 'evening', 'bedtime'])
+    const cleanUnclear = (val: unknown) => {
+      const s = String(val ?? '').trim()
+      return /^\[?(unclear|illegible|unknown|n\/a|none)\]?$/i.test(s) ? '' : s
+    }
+
+    const candidates: ScannedMedicineCandidate[] = (parsed.candidates || [])
+      .filter((c) => cleanUnclear(c.name).length > 0)
+      .slice(0, 12)
+      .map((c) => {
+        const name = cleanUnclear(c.name)
+        const strength = cleanUnclear(c.strength)
+        const dosage = cleanUnclear(c.dosage)
+        const frequency = cleanUnclear(c.frequency)
+        const instructions = cleanUnclear(c.instructions)
+        const timingSlots = Array.isArray(c.timingSlots)
+          ? Array.from(
+              new Set(
+                c.timingSlots
+                  .map((s) => String(s).toLowerCase().trim() as PrescriptionTimingSlot)
+                  .filter((s) => allowedSlots.has(s)),
+              ),
+            )
+          : []
+        const times = Array.from(
+          new Set(
+            timingSlots
+              .map((s) => TIMING_SLOT_DEFAULT_TIME[s])
+              .concat(
+                Array.isArray(c.times)
+                  ? c.times.map((t) => String(t).trim()).filter((t) => /^\d{2}:\d{2}$/.test(t))
+                  : [],
+              ),
+          ),
+        ).sort()
+
+        const rawDur = typeof c.durationDays === 'number' ? c.durationDays : Number(c.durationDays)
+        const durationDays =
+          Number.isFinite(rawDur) && rawDur >= 1 && rawDur <= 365 ? Math.round(rawDur) : null
+
+        const uncertainSet = new Set<string>(
+          Array.isArray(c.uncertainFields) ? c.uncertainFields.map((f) => String(f).trim().toLowerCase()) : [],
+        )
+        if (!strength) uncertainSet.add('strength')
+        if (!dosage) uncertainSet.add('dosage')
+        if (timingSlots.length === 0 && times.length === 0) uncertainSet.add('timing')
+
+        const confidence: 'high' | 'uncertain' =
+          c.confidence === 'high' && uncertainSet.size === 0 ? 'high' : 'uncertain'
+
+        return {
+          name,
+          strength,
+          dosage,
+          frequency: frequency || (timingSlots.length === 2 ? 'Twice daily' : timingSlots.length >= 3 ? 'Three times daily' : 'Daily'),
+          timingSlots,
+          times,
+          durationDays,
+          instructions,
+          confidence,
+          uncertainFields: Array.from(uncertainSet),
+        }
+      })
+
+    const warnings = Array.isArray(parsed.warnings) ? parsed.warnings.map(String).slice(0, 6) : []
+    return {
+      doctorName: cleanUnclear(parsed.doctorName),
+      prescriptionDate: cleanUnclear(parsed.prescriptionDate),
+      specialInstructions: cleanUnclear(parsed.specialInstructions),
+      candidates,
+      warnings,
+    }
   } catch {
     throw new HttpError(502, 'Could not parse medicine scan results. Please enter details manually.')
   }
@@ -1726,7 +1888,7 @@ Return STRICT JSON only (no markdown):
   "safeTakeaway": "1 practical, safe guideline for everyday life"
 }
 Never diagnose or recommend stopping prescribed medicines.
-${languageInstruction(params.lang)}`
+${languageInstruction(params.lang, params.claim)}`
 
   const response = await generateWithFallback(
     ai,
@@ -1801,7 +1963,7 @@ Return STRICT JSON only (no markdown):
   "recordsToBring": ["3-4 documents, readings, or medicine strips to carry"],
   "redFlagsToMention": ["2-3 warning signs or medication side effects to highlight if applicable"]
 }
-Do NOT diagnose. ${languageInstruction(params.lang)}`
+Do NOT diagnose. ${languageInstruction(params.lang, params.visitGoal)}`
 
   const response = await generateWithFallback(
     ai,
@@ -1832,5 +1994,164 @@ Do NOT diagnose. ${languageInstruction(params.lang)}`
     questionsToAsk: (parsed.questionsToAsk || []).slice(0, 8).map(String),
     recordsToBring: (parsed.recordsToBring || []).slice(0, 6).map(String),
     redFlagsToMention: (parsed.redFlagsToMention || []).slice(0, 5).map(String),
+  }
+}
+
+export type VoiceHelperRoute =
+  | '/doctors'
+  | '/medicines'
+  | '/nearby'
+  | '/symptoms'
+  | '/diet'
+  | '/wellness'
+  | '/profile'
+  | '/schemes'
+  | '/dashboard'
+  | '/assistant'
+
+export interface VoiceDoctorMatch {
+  id: string
+  name: string
+  specialty: string
+  hospital?: string
+  address: string
+  rating?: number
+  userRatingCount?: number
+  distanceMeters?: number
+  phone?: string
+  googleMapsUri?: string
+  source: 'places' | 'directory'
+}
+
+export interface VoiceIntentResult {
+  action: 'navigate' | 'read_page' | 'answer' | 'doctors_found'
+  route?: VoiceHelperRoute
+  navigateUrl?: string
+  title: string
+  spokenMessage: string
+  steps: string[]
+  emergencyDetected?: boolean
+  matchedIssue?: string
+  cityQuery?: string
+  dietTopic?: string
+  doctors?: VoiceDoctorMatch[]
+  locationUsed?: string
+  intentType?:
+    | 'find_doctor'
+    | 'book_appointment'
+    | 'make_diet'
+    | 'water_hydration'
+    | 'sleep_alarm'
+    | 'activity_routine'
+    | 'scan_prescription'
+    | 'add_medicine'
+    | 'symptom_check'
+    | 'face_scanner'
+    | 'nearby_care'
+    | 'schemes'
+    | 'profile_reports'
+    | 'dashboard'
+    | 'assistant_chat'
+    | 'read_page'
+    | 'health_answer'
+}
+
+export async function resolveVoiceHelperIntent(params: {
+  query: string
+  currentPath?: string
+  lang: string
+  profile: Partial<IUserProfile> | null
+}): Promise<VoiceIntentResult> {
+  const ai = getClient()
+  const prompt = `You are HEALIX Voice Helper assisting a patient (often an elderly patient) using voice commands in an Indian healthcare app.
+Analyze what the user actually wants to DO, extract key parameters (health issue/doctor specialty, Indian city/area if mentioned, diet goal if mentioned), and pick the exact action.
+
+USER UTTERANCE: "${params.query.replace(/"/g, "'")}"
+CURRENT PAGE: ${params.currentPath || '/dashboard'}
+PATIENT CONTEXT: ${buildProfileSummary(params.profile)}
+
+INTENT TYPES:
+1. "find_doctor" — User wants to FIND, SEARCH, or GET RECOMMENDATIONS for a doctor/specialist (e.g. "find me a fever doctor", "best skin specialist near me", "good cardiologist in Pune", "who is a good dentist nearby").
+   -> Set action="navigate", route="/doctors", extract "issue" (e.g. "Fever & General Physician", "Heart & Cardiology", "Skin & Dermatology", "Dental Care", "Bone & Orthopedics", "Eye & Ophthalmology", "ENT", "Pediatrics", "Gynecology", "Neurology", "Diabetes & Thyroid", "General Physician") and optional "cityQuery" (only if explicitly spoken). The backend will run a live Places + verified doctor lookup and return top-rated doctors!
+2. "book_appointment" — User explicitly wants to BOOK / SCHEDULE an appointment (e.g. "I want to book an appointment", "book fever doctor visit").
+   -> Set action="navigate", route="/doctors", extract "issue" and "cityQuery" if mentioned.
+3. "make_diet" — User wants a personalized meal/diet plan created or opened (e.g. "make a diet for me", "create a weight loss vegetarian diet plan", "diet for high sugar").
+   -> Set action="navigate", route="/diet", extract "dietTopic" (concise goal/topic if stated).
+4. "water_hydration" — Water reminder / hydration tracker -> action="navigate", route="/diet".
+5. "sleep_alarm" — Sleep / bedtime alarm or sleep tracking -> action="navigate", route="/diet".
+6. "activity_routine" — 1-2 week exercise / walking lifestyle routine -> action="navigate", route="/diet".
+7. "scan_prescription" — Scan or upload a prescription OCR -> action="navigate", route="/medicines".
+8. "add_medicine" — View/add medicine reminders or dosage stock -> action="navigate", route="/medicines".
+9. "symptom_check" — Check body pain or symptoms on 3D map -> action="navigate", route="/symptoms".
+10. "face_scanner" — AI face & posture wellness scan -> action="navigate", route="/symptoms".
+11. "nearby_care" — Emergency SOS, ambulance, nearby hospital, diagnostic lab, pharmacy -> action="navigate", route="/nearby".
+12. "schemes" — Government health schemes / Ayushman Bharat -> action="navigate", route="/schemes".
+13. "profile_reports" — Profile, vitals, medical reports, emergency contact -> action="navigate", route="/profile".
+14. "dashboard" — Go home / dashboard -> action="navigate", route="/dashboard".
+15. "assistant_chat" — Open AI chat / myth buster / doctor visit prep -> action="navigate", route="/assistant".
+16. "read_page" — Read/speak current screen aloud -> action="read_page".
+17. "health_answer" — Purely a general educational health question (without wanting to find a doctor, build a diet, or open a tool) -> action="answer" (2-3 non-diagnostic sentences + 2-3 safe tips).
+
+RULES:
+- Emergency phrases (chest pain, difficulty breathing, unconscious, stroke, severe bleeding, ambulance) -> emergencyDetected: true, intentType: "nearby_care", action: "navigate", route: "/nearby".
+- ${languageInstruction(params.lang, params.query)}
+
+Return STRICT JSON only:
+{
+  "intentType": "find_doctor",
+  "action": "navigate" | "read_page" | "answer",
+  "route": "/doctors",
+  "issue": "optional health issue or specialty",
+  "cityQuery": "optional city or area if mentioned",
+  "dietTopic": "optional diet goal if mentioned",
+  "title": "Short heading",
+  "spokenMessage": "Clear friendly spoken message in the requested language",
+  "steps": ["Step 1 ...", "Step 2 ..."],
+  "emergencyDetected": false
+}`
+
+  const response = await generateWithFallback(
+    ai,
+    (model) => ({
+      model,
+      contents: prompt,
+      config: { temperature: 0.15, maxOutputTokens: 600, responseMimeType: 'application/json' },
+    }),
+    (txt) => {
+      try {
+        JSON.parse(extractJsonObject(txt))
+        return true
+      } catch {
+        return false
+      }
+    },
+  )
+
+  const parsed = JSON.parse(extractJsonObject(response.text || '{}')) as Partial<VoiceIntentResult> & { issue?: string }
+  const validRoutes = new Set<VoiceHelperRoute>([
+    '/doctors',
+    '/medicines',
+    '/nearby',
+    '/symptoms',
+    '/diet',
+    '/wellness',
+    '/profile',
+    '/schemes',
+    '/dashboard',
+    '/assistant',
+  ])
+  const action = parsed.action === 'read_page' || parsed.action === 'answer' ? parsed.action : 'navigate'
+  const route = parsed.route && validRoutes.has(parsed.route) ? parsed.route : action === 'navigate' ? '/dashboard' : undefined
+  return {
+    action,
+    route,
+    intentType: parsed.intentType,
+    matchedIssue: parsed.issue ? String(parsed.issue).trim().slice(0, 100) : undefined,
+    cityQuery: parsed.cityQuery ? String(parsed.cityQuery).trim().slice(0, 80) : undefined,
+    dietTopic: parsed.dietTopic ? String(parsed.dietTopic).trim().slice(0, 120) : undefined,
+    title: String(parsed.title || 'Voice Helper').slice(0, 100),
+    spokenMessage: String(parsed.spokenMessage || 'Opening that section for you now.').slice(0, 500),
+    steps: Array.isArray(parsed.steps) ? parsed.steps.slice(0, 4).map(String) : [],
+    emergencyDetected: Boolean(parsed.emergencyDetected || EMERGENCY_RE.test(params.query)),
   }
 }

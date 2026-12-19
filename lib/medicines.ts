@@ -19,7 +19,7 @@ export function dosesFor(data: UserData, date: string, now = new Date()): DoseRo
   const isToday = date === localKey(now)
   const nowMin = now.getHours() * 60 + now.getMinutes()
   return data.medicines
-    .filter((m) => m.startDate <= date)
+    .filter((m) => m.startDate <= date && (!m.endDate || m.endDate >= date))
     .flatMap((med) =>
       med.times.map((time) => {
         const logged = data.doseLogs[`${med.id}|${date}|${time}`]

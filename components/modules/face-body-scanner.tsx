@@ -4,8 +4,9 @@ import { Camera, CheckCircle2, Eye, History, Loader2, MessageSquare, RefreshCw, 
 import Link from 'next/link'
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { Btn, Card, Chip, Field, inputClass } from '@/components/healix/ui'
-import { ApiError, apiFetch } from '@/lib/api'
+import { Btn, Card, Chip, CollapsibleCard, Field, inputClass } from '@/components/healix/ui'
+import { ApiError, apiFetch, isNativeMobile } from '@/lib/api'
+import { capturePhotoAsFileUnified } from '@/lib/native'
 import { useApp } from '@/lib/store'
 import { type BodyRegionId } from '@/lib/symptoms-data'
 import { cn } from '@/lib/utils'
@@ -127,6 +128,16 @@ export function FaceBodyScanner({
   }
 
   async function startCamera() {
+    if (isNativeMobile()) {
+      try {
+        const { dataUrl } = await capturePhotoAsFileUnified('face-wellness-scan.jpg')
+        setImageDataUrl(dataUrl)
+        toast.success(tr('Photo captured — ready for AI scan'))
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : tr('Camera permission denied or cancelled.'))
+      }
+      return
+    }
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       toast.error(tr('Camera is not supported in this browser — please upload a photo instead.'))
       return
@@ -218,16 +229,16 @@ export function FaceBodyScanner({
   }
 
   return (
-    <div className="grid gap-6 lg:grid-cols-[1.05fr_0.95fr]">
+    <div className="grid gap-4 lg:grid-cols-2 lg:items-start lg:gap-6">
       {/* Left: AI Face & Posture Scanner */}
-      <Card className="flex flex-col gap-5">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-primary">
+      <Card className="flex min-w-0 flex-col gap-3.5 p-3.5 sm:gap-4 sm:p-5">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-primary">
               {tr('Experimental Non-Diagnostic Wellness Tool')}
             </p>
-            <h2 className="font-serif text-2xl text-primary">{tr('AI Face & Posture Scanner')}</h2>
-            <p className="mt-0.5 text-xs text-muted-foreground">
+            <h2 className="font-serif text-xl text-primary sm:text-2xl">{tr('AI Face & Posture Scanner')}</h2>
+            <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
               {tr('Use live camera or upload a photo to check eyes & under-eye fatigue, oral/teeth & lips, nose & sinus cues, facial skin hydration, and neck/shoulder posture.')}
             </p>
           </div>
@@ -236,32 +247,49 @@ export function FaceBodyScanner({
 
         <div className="flex flex-wrap gap-1.5">
           {FOCUS_OPTIONS.map((opt) => (
-            <Chip key={opt.id} active={focusArea === opt.id} onClick={() => setFocusArea(opt.id)}>
+            <Chip
+              key={opt.id}
+              active={focusArea === opt.id}
+              onClick={() => setFocusArea(opt.id)}
+              className="h-8 px-3 text-xs"
+            >
               {tr(opt.label)}
             </Chip>
           ))}
         </div>
 
-        {/* Camera / Preview Viewport */}
-        <div className="relative overflow-hidden rounded-2xl border border-border bg-secondary/25">
+        {/* Camera / Preview Viewport (never crops portraits or leaves huge blank gaps) */}
+        <div className="relative overflow-hidden rounded-2xl border border-border bg-secondary/20">
           {cameraOn ? (
-            <div className="relative aspect-[4/3] w-full bg-black">
+            <div className="relative flex aspect-[3/4] max-h-[380px] w-full items-center justify-center bg-black sm:aspect-[4/3]">
               <video ref={videoRef} autoPlay playsInline muted className="h-full w-full object-cover" />
               <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                <div className="h-48 w-36 rounded-[45%] border-2 border-dashed border-white/75 shadow-inner" />
+                <div className="h-[68%] w-[54%] max-w-[210px] rounded-[45%] border-2 border-dashed border-white/80 shadow-inner" />
+              </div>
+              <div className="absolute inset-x-3 bottom-3 flex items-center justify-center gap-2">
+                <Btn type="button" size="sm" onClick={captureFromCamera}>
+                  <Camera className="size-3.5" /> {tr('Capture frame')}
+                </Btn>
+                <Btn type="button" variant="secondary" size="sm" onClick={stopCamera}>
+                  <VideoOff className="size-3.5" /> {tr('Stop')}
+                </Btn>
               </div>
             </div>
           ) : imageDataUrl ? (
-            <div className="relative aspect-[4/3] w-full bg-black/5">
+            <div className="relative flex min-h-[210px] max-h-[380px] w-full items-center justify-center bg-secondary/15 p-1.5">
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={imageDataUrl} alt="Captured wellness scan preview" className="h-full w-full object-contain" />
+              <img
+                src={imageDataUrl}
+                alt="Captured wellness scan preview"
+                className="max-h-[364px] w-auto max-w-full rounded-xl object-contain"
+              />
             </div>
           ) : (
-            <div className="flex aspect-[4/3] w-full flex-col items-center justify-center gap-3 p-6 text-center">
-              <div className="flex size-14 items-center justify-center rounded-full bg-card text-primary shadow-sm">
-                <ScanFace className="size-7" />
+            <div className="flex min-h-[168px] w-full flex-col items-center justify-center gap-2.5 px-4 py-5 text-center sm:min-h-[196px]">
+              <div className="flex size-12 items-center justify-center rounded-full bg-card text-primary shadow-sm">
+                <ScanFace className="size-6" />
               </div>
-              <p className="max-w-xs text-xs text-muted-foreground">
+              <p className="max-w-sm text-xs leading-relaxed text-muted-foreground">
                 {tr('Start live camera or upload a clear photo showing your face (eyes, under-eye, nose, oral/teeth, skin) and upper-body posture.')}
               </p>
             </div>
@@ -332,8 +360,25 @@ export function FaceBodyScanner({
           </div>
 
           {!result ? (
-            <div className="rounded-2xl border border-dashed border-border bg-secondary/25 p-6 text-center text-xs text-muted-foreground">
-              {tr('Capture or upload a clear photo on the left. First, Healix shows everything detected zone-by-zone (eyes & under-eye, oral/teeth, nose, skin, posture), then gives home remedies, exercises, and AI dietary guidance.')}
+            <div className="flex flex-col gap-3">
+              <p className="rounded-2xl border border-dashed border-border bg-secondary/25 px-4 py-3 text-xs leading-relaxed text-muted-foreground">
+                {tr('Capture or upload a clear photo to receive zone-by-zone observations, followed by tailored home remedies, facial/posture exercises, and diet guidance.')}
+              </p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {[
+                  { zone: 'Eyes & Under-Eye', cues: 'Fatigue, puffiness, dryness & eye-strain relaxation' },
+                  { zone: 'Oral, Teeth & Lips', cues: 'Lip hydration, enamel & gum comfort hygiene cues' },
+                  { zone: 'Nose & Sinus', cues: 'Sinus congestion comfort & breathing relief tips' },
+                  { zone: 'Facial Skin', cues: 'Hydration balance, dullness & gentle barrier care' },
+                  { zone: 'Neck & Posture', cues: 'Forward-head tilt, shoulder tension & alignment exercises' },
+                  { zone: 'Before & After Progress', cues: 'Auto-saved history to compare improvement over time' },
+                ].map((item) => (
+                  <div key={item.zone} className="rounded-xl border border-border bg-secondary/20 px-3 py-2.5 text-xs">
+                    <p className="font-semibold text-primary">{tr(item.zone)}</p>
+                    <p className="mt-0.5 leading-snug text-muted-foreground">{tr(item.cues)}</p>
+                  </div>
+                ))}
+              </div>
             </div>
           ) : (
             <div className="flex flex-col gap-3 text-sm">
@@ -458,13 +503,14 @@ export function FaceBodyScanner({
           )}
         </Card>
 
-        <Card className="flex flex-col gap-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <History className="size-4 text-primary" />
-              <h3 className="font-serif text-xl text-primary">{tr('Scan Progress History')}</h3>
-            </div>
-            {scanHistory.length > 0 && (
+        <CollapsibleCard
+          title={tr('Scan Progress History')}
+          subtitle={scanHistory.length > 0 ? `${scanHistory.length} ${tr('saved scans')}` : tr('Compare scans over time')}
+          icon={<History className="size-4 shrink-0 text-primary" />}
+          mobileCollapsed
+        >
+          {scanHistory.length > 0 && (
+            <div className="flex justify-end">
               <button
                 type="button"
                 onClick={() => {
@@ -479,8 +525,8 @@ export function FaceBodyScanner({
               >
                 <Trash2 className="size-3.5" /> {tr('Clear')}
               </button>
-            )}
-          </div>
+            </div>
+          )}
           {scanHistory.length === 0 ? (
             <p className="text-xs text-muted-foreground">
               {tr('Your previous face & posture scans are saved here so you can click any scan and track changes over time.')}
@@ -578,7 +624,7 @@ export function FaceBodyScanner({
               )}
             </div>
           )}
-        </Card>
+        </CollapsibleCard>
       </div>
     </div>
   )

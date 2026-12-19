@@ -167,8 +167,8 @@ export function Schemes() {
           </button>
         </div>
         <div>
-          <h3 className="font-serif text-2xl text-primary">{tr(s.name)}</h3>
-          <p className="mt-1 text-sm leading-relaxed text-muted-foreground">{tr(s.short)}</p>
+          <h3 className="font-serif text-lg text-primary sm:text-2xl">{tr(s.name)}</h3>
+          <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-muted-foreground sm:line-clamp-none sm:text-sm">{tr(s.short)}</p>
         </div>
         {s.reasons && s.reasons.length > 0 && (
           <ul className="flex flex-col gap-1 rounded-2xl bg-secondary/40 p-3 text-xs text-primary">
@@ -223,7 +223,7 @@ export function Schemes() {
   }
 
   return (
-    <div className="flex flex-col gap-8">
+    <div className="flex flex-col gap-4 sm:gap-8">
       <PageHeader
         eyebrow={t('nav.schemes')}
         title={t('sch.title')}

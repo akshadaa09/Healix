@@ -7,6 +7,7 @@ import { Appointment, Doctor } from '../models/Doctor'
 import { Notification } from '../models/WellnessProgress'
 import { searchNearbyHealthcare } from '../services/places'
 import { sendAppointmentConfirmationWhatsApp } from '../services/whatsapp'
+import { validateAppointmentDateTime, validatePhoneNumber } from '../../lib/validation'
 
 const router = Router()
 
@@ -26,10 +27,11 @@ const ISSUE_KEYWORD_MAP: Array<{ pattern: RegExp; keyword: string; label: string
   { pattern: /breath|lung|asthma|cough|pulmon|chest congestion/i, keyword: 'pulmonologist chest physician', label: 'Respiratory & Lungs' },
 ]
 
-function resolveIssueSearch(issue?: string): { keyword: string; matchedCategory: string } {
+export function resolveIssueSearch(issue?: string): { keyword: string; matchedCategory: string } {
   const clean = (issue || '').trim()
-  if (!clean || /^all$/i.test(clean) || /^general/i.test(clean) || /fever|cold|flu|weakness/i.test(clean)) {
-    return { keyword: 'general physician doctor', matchedCategory: clean || 'General Physician' }
+  if (!clean || /^all$/i.test(clean) || /^general/i.test(clean) || /fever|cold|flu|viral|weakness|infection/i.test(clean)) {
+    const label = /fever|cold|flu|viral/i.test(clean) ? 'Fever & General Physician' : clean || 'General Physician'
+    return { keyword: 'general physician doctor', matchedCategory: label }
   }
   const hit = ISSUE_KEYWORD_MAP.find((m) => m.pattern.test(clean))
   if (hit) return { keyword: hit.keyword, matchedCategory: hit.label }
@@ -167,23 +169,32 @@ router.post('/appointments', requireAuth, async (req, res, next) => {
         time: z.string().regex(/^\d{2}:\d{2}$/, 'Choose a valid time slot.'),
         mode: z.enum(['In-clinic', 'Video']),
         reason: z.string().trim().max(500).optional().default(''),
-        doctorName: z.string().trim().max(160).optional(),
-        doctorSpecialty: z.string().trim().max(120).optional(),
-        hospital: z.string().trim().max(200).optional(),
-        city: z.string().trim().max(120).optional(),
+        doctorName: z.string().trim().max(300).optional(),
+        doctorSpecialty: z.string().trim().max(200).optional(),
+        hospital: z.string().trim().max(300).optional(),
+        city: z.string().trim().max(200).optional(),
         phone: z.string().trim().max(40).optional(),
       })
       .parse(req.body)
+
+    const dtCheck = validateAppointmentDateTime(body.date, body.time)
+    if (!dtCheck.ok) throw new HttpError(400, dtCheck.error || 'Choose a valid future appointment date and time.')
+
+    if (body.phone) {
+      const ph = validatePhoneNumber(body.phone, { required: false, label: 'Contact phone' })
+      if (!ph.ok) throw new HttpError(400, ph.error || 'Enter a valid contact phone number.')
+      body.phone = ph.normalized
+    }
 
     const doctor = await Doctor.findOne({ slug: body.doctorId, isActive: true }).lean()
     if (!doctor && !body.doctorName) {
       throw new HttpError(404, 'Selected doctor not found.')
     }
 
-    const resolvedName = doctor?.name || body.doctorName!
-    const resolvedSpecialty = doctor?.specialty || body.doctorSpecialty || 'Specialist'
-    const resolvedHospital = doctor?.hospital || body.hospital || resolvedName
-    const resolvedCity = doctor?.city || body.city || 'India'
+    const resolvedName = (doctor?.name || body.doctorName!).slice(0, 160)
+    const resolvedSpecialty = (doctor?.specialty || body.doctorSpecialty || 'Specialist').slice(0, 120)
+    const resolvedHospital = (doctor?.hospital || body.hospital || resolvedName).slice(0, 200)
+    const resolvedCity = (doctor?.city || body.city || 'India').slice(0, 120)
     const resolvedSlug = doctor?.slug || body.doctorId
 
     const refCode = `HLX-${crypto.randomBytes(3).toString('hex').toUpperCase()}`
@@ -208,10 +219,10 @@ router.post('/appointments', requireAuth, async (req, res, next) => {
     await Notification.create({
       userId: req.user!.id,
       type: 'appointment',
-      title: `Appointment request submitted (${refCode})`,
-      body: `Requested ${body.mode} consultation with ${resolvedName} on ${body.date} at ${body.time}.`,
+      title: `Appointment request submitted (${refCode})`.slice(0, 155),
+      body: `Requested ${body.mode} consultation with ${resolvedName} on ${body.date} at ${body.time}.`.slice(0, 390),
       href: '/doctors',
-    })
+    }).catch(() => {})
 
     const whatsappResult = await sendAppointmentConfirmationWhatsApp({
       userId: req.user!.id,
@@ -222,7 +233,11 @@ router.post('/appointments', requireAuth, async (req, res, next) => {
       mode: body.mode,
       referenceCode: refCode,
       status: 'requested',
-    })
+    }).catch((err) => ({
+      sent: false,
+      status: 'failed' as const,
+      error: err instanceof Error ? err.message : 'WhatsApp notification failed.',
+    }))
 
     res.status(201).json({
       appointment: {
@@ -260,6 +275,11 @@ router.patch('/appointments/:id', requireAuth, async (req, res, next) => {
     const appt = await Appointment.findOne({ _id: req.params.id, userId: req.user!.id })
     if (!appt) throw new HttpError(404, 'Appointment not found.')
 
+    if (body.date || body.time) {
+      const dtCheck = validateAppointmentDateTime(body.date || appt.date, body.time || appt.time)
+      if (!dtCheck.ok) throw new HttpError(400, dtCheck.error || 'Choose a valid future appointment date and time.')
+    }
+
     if (body.date) appt.date = body.date
     if (body.time) appt.time = body.time
     if (body.mode) appt.mode = body.mode
@@ -277,7 +297,11 @@ router.patch('/appointments/:id', requireAuth, async (req, res, next) => {
       mode: appt.mode,
       referenceCode: appt.referenceCode,
       status: appt.status,
-    })
+    }).catch((err) => ({
+      sent: false,
+      status: 'failed' as const,
+      error: err instanceof Error ? err.message : 'WhatsApp notification failed.',
+    }))
 
     res.json({
       appointment: {

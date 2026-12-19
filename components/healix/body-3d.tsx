@@ -73,11 +73,30 @@ export const BODY_POINTS: Array<
 const POINT_MAP = new Map(BODY_POINTS.map((p) => [p.pointId, p]))
 
 const ZONE_CAMERA_TARGETS: Record<string, { label: string; targetY: number; targetX?: number; dist: number; zSign?: number }> = {
-  full: { label: 'Full Body', targetY: 0.94, targetX: 0, dist: 2.75 },
+  full: { label: 'Full Body', targetY: 0.90, targetX: 0, dist: 3.12 },
   head: { label: 'Head & Neck', targetY: 1.62, targetX: 0, dist: 1.15 },
-  torso: { label: 'Chest & Back', targetY: 1.18, targetX: 0, dist: 1.45 },
-  arms: { label: 'Arms & Wrists', targetY: 1.05, targetX: 0, dist: 1.7 },
-  legs: { label: 'Knees, Ankles & Feet', targetY: 0.36, targetX: 0, dist: 1.65 },
+  torso: { label: 'Chest & Back', targetY: 1.18, targetX: 0, dist: 1.52 },
+  arms: { label: 'Arms & Wrists', targetY: 1.05, targetX: 0, dist: 1.88 },
+  legs: { label: 'Knees, Ankles & Feet', targetY: 0.36, targetX: 0, dist: 1.75 },
+}
+
+function getZoneDistance(zoneKey: string, aspect: number): number {
+  const base = ZONE_CAMERA_TARGETS[zoneKey]?.dist ?? 3.12
+  const safeAspect = Math.max(0.58, Math.min(1.8, aspect || 0.85))
+  const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(36 / 2))
+  if (zoneKey === 'full') {
+    // Frame entire human body + plinth (-0.04m..1.84m = 1.88m tall, ~0.78m arm span) with balanced margin
+    const fitVert = 1.94 / (2 * tanHalfFov)
+    const fitHoriz = 0.82 / (2 * tanHalfFov * safeAspect)
+    return Math.max(3.08, fitVert, fitHoriz)
+  }
+  if (zoneKey === 'arms' && safeAspect < 0.95) {
+    return Math.max(base, 0.78 / (2 * tanHalfFov * safeAspect))
+  }
+  if (zoneKey === 'torso' && safeAspect < 0.85) {
+    return Math.max(base, 0.56 / (2 * tanHalfFov * safeAspect))
+  }
+  return base
 }
 
 type PointMatEntry = {
@@ -273,7 +292,7 @@ export function Body3D({
   // Animate camera smoothly to Front / Back view when `view` toggles
   useEffect(() => {
     if (!cameraRef.current || !controlsRef.current) return
-    const dist = Math.max(1.8, Math.min(3.8, cameraRef.current.position.distanceTo(controlsRef.current.target)))
+    const dist = Math.max(1.15, Math.min(4.0, cameraRef.current.position.distanceTo(controlsRef.current.target)))
     targetCamPosRef.current = new THREE.Vector3(0, controlsRef.current.target.y + 0.04, view === 'front' ? dist : -dist)
   }, [view])
 
@@ -289,9 +308,12 @@ export function Body3D({
       return
     }
 
-    const width = Math.max(280, container.clientWidth)
-    const height = Math.max(390, container.clientHeight || 430)
-    renderer.setSize(width, height)
+    const width = Math.max(240, container.clientWidth || 320)
+    const height = Math.max(320, container.clientHeight || 420)
+    renderer.setSize(width, height, false)
+    renderer.domElement.style.width = '100%'
+    renderer.domElement.style.height = '100%'
+    renderer.domElement.style.display = 'block'
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
     renderer.shadowMap.enabled = true
     renderer.shadowMap.type = THREE.PCFSoftShadowMap
@@ -300,12 +322,14 @@ export function Body3D({
 
     const scene = new THREE.Scene()
 
-    const camera = new THREE.PerspectiveCamera(36, width / height, 0.1, 30)
-    camera.position.set(0, 0.98, 2.75)
+    const initialAspect = width / height
+    const initialDist = getZoneDistance('full', initialAspect)
+    const camera = new THREE.PerspectiveCamera(36, initialAspect, 0.1, 30)
+    camera.position.set(0, 0.94, initialDist)
     cameraRef.current = camera
 
     const controls = new OrbitControls(camera, renderer.domElement)
-    controls.target.set(0, 0.94, 0)
+    controls.target.set(0, 0.90, 0)
     controls.enableDamping = true
     controls.dampingFactor = 0.08
     controls.enablePan = false
@@ -785,13 +809,28 @@ export function Body3D({
     renderer.domElement.addEventListener('pointerup', onPointerUp)
     renderer.domElement.addEventListener('pointerleave', onPointerLeave)
 
+    let hadZeroSize = container.clientWidth === 0 || container.clientHeight === 0
     const ro = new ResizeObserver(() => {
       if (!container) return
-      const w = Math.max(260, container.clientWidth)
-      const h = Math.max(390, container.clientHeight || 430)
-      camera.aspect = w / h
+      const cw = container.clientWidth
+      const ch = container.clientHeight
+      if (cw <= 0 || ch <= 0) {
+        hadZeroSize = true
+        return
+      }
+      const w = Math.max(240, cw)
+      const h = Math.max(320, ch)
+      const aspect = w / h
+      camera.aspect = aspect
       camera.updateProjectionMatrix()
-      renderer.setSize(w, h)
+      renderer.setSize(w, h, false)
+      if (hadZeroSize) {
+        hadZeroSize = false
+        const zSign = camera.position.z >= 0 ? 1 : -1
+        camera.position.set(0, 0.94, zSign * getZoneDistance('full', aspect))
+        controls.target.set(0, 0.90, 0)
+        controls.update()
+      }
     })
     ro.observe(container)
 
@@ -867,8 +906,9 @@ export function Body3D({
     const z = ZONE_CAMERA_TARGETS[zoneKey]
     if (!z || !cameraRef.current || !controlsRef.current) return
     setActiveZone(zoneKey)
+    const dist = getZoneDistance(zoneKey, cameraRef.current.aspect || 0.85)
     targetLookAtRef.current = new THREE.Vector3(z.targetX ?? 0, z.targetY, 0)
-    targetCamPosRef.current = new THREE.Vector3(z.targetX ?? 0, z.targetY + 0.04, view === 'front' ? z.dist : -z.dist)
+    targetCamPosRef.current = new THREE.Vector3(z.targetX ?? 0, z.targetY + 0.04, view === 'front' ? dist : -dist)
   }
 
   function resetCamera() {
@@ -901,32 +941,38 @@ export function Body3D({
 
   return (
     <div className="relative overflow-hidden rounded-2xl border border-border bg-gradient-to-b from-secondary/35 via-card to-secondary/20">
-      <div ref={mountRef} className="h-[430px] w-full touch-none select-none" aria-label="Interactive 3D anatomical human body model" />
+      <div
+        ref={mountRef}
+        className="h-[min(54dvh,470px)] min-h-[350px] w-full touch-none select-none lg:h-[490px]"
+        aria-label="Interactive 3D anatomical human body model"
+      />
 
       {/* Top HUD: live hovered pinpoint or view status */}
-      <div className="pointer-events-none absolute left-3 top-3 flex flex-wrap gap-1.5 pr-14">
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card/95 px-3 py-1 text-[11px] font-medium text-primary shadow-sm backdrop-blur">
-          <Crosshair className="size-3.5 text-primary" />
-          {hoveredPoint
-            ? `${tr(hoveredPoint.label)} · ${tr(getRegionLabel(hoveredPoint.region))}`
-            : activePointIds.length > 0
-              ? `${tr('Pain point')}: ${activePointIds.map((pid) => tr(POINT_MAP.get(pid)?.label || pid)).join(', ')}`
-              : `3D · ${view === 'front' ? t('sym.frontView') : t('sym.backView')}`}
+      <div className="pointer-events-none absolute left-2.5 top-2.5 flex max-w-[calc(100%-3.75rem)] flex-wrap gap-1.5 sm:left-3 sm:top-3">
+        <span className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border bg-card/95 px-2.5 py-1 text-[11px] font-medium text-primary shadow-sm backdrop-blur">
+          <Crosshair className="size-3.5 shrink-0 text-primary" />
+          <span className="truncate">
+            {hoveredPoint
+              ? `${tr(hoveredPoint.label)} · ${tr(getRegionLabel(hoveredPoint.region))}`
+              : activePointIds.length > 0
+                ? `${tr('Pain point')}: ${activePointIds.map((pid) => tr(POINT_MAP.get(pid)?.label || pid)).join(', ')}`
+                : `3D · ${view === 'front' ? t('sym.frontView') : t('sym.backView')}`}
+          </span>
         </span>
         {trackedRegions.length > 0 && (
-          <span className="rounded-full border border-primary/20 bg-secondary/90 px-2.5 py-1 text-[10px] font-medium text-primary shadow-sm backdrop-blur">
+          <span className="rounded-full border border-primary/20 bg-secondary/90 px-2 py-1 text-[10px] font-medium text-primary shadow-sm backdrop-blur">
             {tr('Body Tracking')}: {trackedRegions.length}
           </span>
         )}
       </div>
 
       {/* Camera zoom & reset controls */}
-      <div className="absolute right-3 top-3 flex flex-col gap-1.5">
+      <div className="absolute right-2.5 top-2.5 flex flex-col gap-1.5 sm:right-3 sm:top-3">
         <button
           type="button"
           onClick={() => zoom(0.84)}
           aria-label="Zoom in 3D body"
-          className="flex size-8 cursor-pointer items-center justify-center rounded-full border border-border bg-card/90 text-foreground shadow-sm backdrop-blur hover:border-primary/40 hover:text-primary"
+          className="flex size-9 cursor-pointer items-center justify-center rounded-full border border-border bg-card/95 text-foreground shadow-sm backdrop-blur hover:border-primary/40 hover:text-primary"
         >
           <ZoomIn className="size-4" />
         </button>
@@ -934,7 +980,7 @@ export function Body3D({
           type="button"
           onClick={() => zoom(1.18)}
           aria-label="Zoom out 3D body"
-          className="flex size-8 cursor-pointer items-center justify-center rounded-full border border-border bg-card/90 text-foreground shadow-sm backdrop-blur hover:border-primary/40 hover:text-primary"
+          className="flex size-9 cursor-pointer items-center justify-center rounded-full border border-border bg-card/95 text-foreground shadow-sm backdrop-blur hover:border-primary/40 hover:text-primary"
         >
           <ZoomOut className="size-4" />
         </button>
@@ -942,21 +988,21 @@ export function Body3D({
           type="button"
           onClick={resetCamera}
           aria-label="Reset 3D camera"
-          className="flex size-8 cursor-pointer items-center justify-center rounded-full border border-border bg-card/90 text-foreground shadow-sm backdrop-blur hover:border-primary/40 hover:text-primary"
+          className="flex size-9 cursor-pointer items-center justify-center rounded-full border border-border bg-card/95 text-foreground shadow-sm backdrop-blur hover:border-primary/40 hover:text-primary"
         >
           <RotateCcw className="size-4" />
         </button>
       </div>
 
-      {/* Camera Focus Zones */}
-      <div className="flex flex-wrap items-center justify-center gap-1.5 border-t border-border/60 bg-card/95 px-3 py-2 backdrop-blur">
+      {/* Camera Focus Zones (horizontal swipe on mobile, wrapped on desktop) */}
+      <div className="no-scrollbar flex flex-nowrap items-center gap-1.5 overflow-x-auto border-t border-border/60 bg-card/95 px-3 py-2 backdrop-blur lg:flex-wrap lg:justify-center">
         {Object.entries(ZONE_CAMERA_TARGETS).map(([k, cfg]) => (
           <button
             key={k}
             type="button"
             onClick={() => focusZone(k)}
             className={cn(
-              'cursor-pointer rounded-full border px-2.5 py-1 text-[11px] font-medium transition',
+              'shrink-0 cursor-pointer rounded-full border px-3 py-1 text-[11px] font-medium transition',
               activeZone === k
                 ? 'border-primary bg-primary text-primary-foreground'
                 : 'border-border bg-card text-muted-foreground hover:border-primary/40 hover:text-primary',
@@ -967,8 +1013,8 @@ export function Body3D({
         ))}
       </div>
 
-      {/* Exact Pain-Point Pinpoint Selector (Shoulder / Arm / Elbow / Wrist / Knee / Ankle etc.) */}
-      <div className="flex flex-col gap-1.5 border-t border-border/60 bg-secondary/25 px-3 py-2.5">
+      {/* Exact Pain-Point Pinpoint Selector (horizontal swipe rail on mobile, wrapped on desktop) */}
+      <div className="flex flex-col gap-1.5 border-t border-border/60 bg-secondary/25 px-3 py-2">
         <div className="flex items-center justify-between gap-2">
           <span className="text-[10px] font-semibold uppercase tracking-wider text-primary">
             {tr('Pinpoint Pain Location')}
@@ -977,7 +1023,7 @@ export function Body3D({
             {tr('Tap body or pick exact joint / part')}
           </span>
         </div>
-        <div className="flex flex-wrap gap-1">
+        <div className="no-scrollbar flex flex-nowrap gap-1.5 overflow-x-auto pb-0.5 lg:flex-wrap">
           {quickPinpoints.map((pt) => {
             const isSel = activePointIds.includes(pt.pointId)
             return (
@@ -994,7 +1040,7 @@ export function Body3D({
                   setHoveredPointId(null)
                 }}
                 className={cn(
-                  'cursor-pointer rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition',
+                  'shrink-0 cursor-pointer rounded-full border px-2.5 py-1 text-[11px] font-medium transition',
                   isSel
                     ? 'border-[#c9553d] bg-[#c9553d] text-white shadow-sm'
                     : 'border-border bg-card text-foreground hover:border-primary/50 hover:text-primary',
@@ -1007,7 +1053,7 @@ export function Body3D({
         </div>
       </div>
 
-      <p className="pointer-events-none border-t border-border/60 bg-card/85 px-3 py-1.5 text-center text-[11px] text-muted-foreground backdrop-blur">
+      <p className="pointer-events-none hidden border-t border-border/60 bg-card/85 px-3 py-1.5 text-center text-[11px] text-muted-foreground backdrop-blur sm:block">
         {t('sym.view3dHint')}
       </p>
     </div>

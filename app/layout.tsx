@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from 'next'
 import { DM_Serif_Display, Inter, Noto_Sans_Devanagari } from 'next/font/google'
 import { Toaster } from 'sonner'
+import { CapacitorBridge } from '@/components/healix/capacitor-bridge'
 import { AppProvider } from '@/lib/store'
 import './globals.css'
 
@@ -37,6 +38,7 @@ export const viewport: Viewport = {
   themeColor: '#FAF9F6',
   width: 'device-width',
   initialScale: 1,
+  viewportFit: 'cover',
 }
 
 export default function RootLayout({
@@ -48,6 +50,7 @@ export default function RootLayout({
     <html lang="en" className={`${inter.variable} ${notoDevanagari.variable} ${dmSerif.variable} bg-background`}>
       <body className="font-sans antialiased">
         <AppProvider>{children}</AppProvider>
+        <CapacitorBridge />
         <Toaster
           position="bottom-right"
           toastOptions={{

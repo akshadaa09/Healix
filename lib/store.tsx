@@ -3,6 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { ApiError, apiFetch, setStoredToken } from './api'
+import { signOutFirebaseUnified } from './firebase'
 import {
   dateKey,
   emptyDay,
@@ -23,10 +24,33 @@ import {
   type SymptomAssessmentItem,
   type UserData,
 } from './health'
-import { EN_DICT, getLangMeta, isLang, translate, type Lang, type TKey } from './i18n'
+import { EN_DICT, getLangMeta, isLang, translate, translateExact, type Lang, type TKey } from './i18n'
 
-type Account = { id: string; name: string; email: string; role: 'user' | 'admin' }
+type Account = {
+  id: string
+  name: string
+  email: string
+  phoneNumber?: string
+  role: 'user' | 'admin'
+  authProviders?: string[]
+  firebaseLinked?: boolean
+  emailVerified?: boolean
+  phoneVerified?: boolean
+  hasPassword?: boolean
+}
 type Session = { email: string; userId: string }
+
+export type SignupPayload = {
+  name: string
+  email: string
+  phoneNumber: string
+  dob: string
+  age: string
+  gender?: string
+  password: string
+  emailVerificationToken?: string
+  firebasePhoneIdToken?: string
+}
 
 const LANG_STORAGE_KEY = 'healix:lang'
 
@@ -48,7 +72,9 @@ type Ctx = {
   today: string
   refreshMe: () => Promise<void>
   login: (email: string, password: string, remember: boolean) => Promise<AuthResult>
-  signup: (name: string, email: string, password: string) => Promise<AuthResult>
+  signup: (payload: SignupPayload) => Promise<AuthResult>
+  loginWithFirebase: (idToken: string, opts?: { remember?: boolean; displayName?: string }) => Promise<AuthResult>
+  linkWithFirebase: (idToken: string) => Promise<AuthResult>
   logout: () => Promise<void>
   updateProfile: (p: Partial<Profile>) => Promise<boolean>
   completeOnboarding: (p: Profile) => Promise<boolean>
@@ -127,6 +153,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [bundleDict, setBundleDict] = useState<Record<string, string>>({})
   const [dynTranslations, setDynTranslations] = useState<Record<string, string>>({})
   const dynQueueRef = useRef<Set<string>>(new Set())
+  const dynInFlightRef = useRef<Set<string>>(new Set())
   const dynTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const dynLangRef = useRef<Lang>('en')
   dynLangRef.current = lang
@@ -166,18 +193,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, [])
 
-  const refreshMe = useCallback(async () => {
-    try {
-      const me = await apiFetch<MeResponse>('/api/auth/me')
-      applyMeResponse(me)
-    } catch (err) {
-      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
-        setSession(null)
-        setAccount(null)
-        setData(null)
+  const fetchAndApplyMe = useCallback(
+    async (throwOnError = false) => {
+      try {
+        const me = await apiFetch<MeResponse>('/api/auth/me')
+        applyMeResponse(me)
+      } catch (err) {
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          setSession(null)
+          setAccount(null)
+          setData(null)
+        }
+        if (throwOnError) throw err
       }
-    }
-  }, [applyMeResponse])
+    },
+    [applyMeResponse],
+  )
+
+  const refreshMe = useCallback(() => fetchAndApplyMe(false), [fetchAndApplyMe])
 
   useEffect(() => {
     const savedLang = localStorage.getItem(LANG_STORAGE_KEY)
@@ -195,6 +228,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   // Hydrate complete UI translation bundle for all 22 Indian Scheduled Languages from local cache + MongoDB/Gemini backend
   useEffect(() => {
+    if (dynTimerRef.current) {
+      clearTimeout(dynTimerRef.current)
+      dynTimerRef.current = null
+    }
+    dynQueueRef.current.clear()
+    dynInFlightRef.current.clear()
+
     if (lang === 'en') {
       setBundleDict({})
       setDynTranslations({})
@@ -219,6 +259,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     let active = true
     apiFetch<{ lang: string; bundle: Record<string, string> }>('/api/i18n/bundle', {
       method: 'POST',
+      timeoutMs: 60000,
       json: { lang, entries: EN_DICT },
     })
       .then((res) => {
@@ -236,54 +277,81 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, [lang])
 
-  const t = useCallback(
-    (k: TKey) => {
-      if (lang === 'en' || lang === 'hi') return translate(lang, k)
-      return bundleDict[k] || translate(lang, k)
-    },
-    [lang, bundleDict],
-  )
+  const flushDynQueue = useCallback(() => {
+    const targetLang = dynLangRef.current
+    if (targetLang === 'en') {
+      dynQueueRef.current.clear()
+      dynTimerRef.current = null
+      return
+    }
+    const pending = Array.from(dynQueueRef.current).filter((s) => !dynInFlightRef.current.has(s))
+    const batch = pending.slice(0, 25)
+    for (const item of batch) {
+      dynQueueRef.current.delete(item)
+      dynInFlightRef.current.add(item)
+    }
+    dynTimerRef.current = null
+
+    if (dynQueueRef.current.size > 0) {
+      dynTimerRef.current = setTimeout(flushDynQueue, 120)
+    }
+    if (batch.length === 0) return
+
+    apiFetch<{ lang: string; translations: Record<string, string> }>('/api/i18n/translate', {
+      method: 'POST',
+      timeoutMs: 45000,
+      json: { lang: targetLang, texts: batch },
+    })
+      .then((res) => {
+        if (dynLangRef.current !== targetLang) return
+        for (const item of batch) dynInFlightRef.current.delete(item)
+        if (!res.translations || Object.keys(res.translations).length === 0) return
+        setDynTranslations((prev) => {
+          const next = { ...prev, ...res.translations }
+          try {
+            localStorage.setItem(`healix:i18n:dyn:${targetLang}`, JSON.stringify(next))
+          } catch {
+            // ignore
+          }
+          return next
+        })
+      })
+      .catch(() => {
+        if (dynLangRef.current === targetLang) {
+          for (const item of batch) dynInFlightRef.current.delete(item)
+        }
+      })
+  }, [])
 
   const tr = useCallback(
     (text: string): string => {
       if (!text || lang === 'en') return text
       const trimmed = text.trim()
-      if (!trimmed) return text
+      if (!trimmed || /^[\d\s.,:%+\-–/()]+$/.test(trimmed)) return text
       const hit = dynTranslations[trimmed]
       if (hit) return hit
 
-      if (!dynQueueRef.current.has(trimmed)) {
+      if (!dynQueueRef.current.has(trimmed) && !dynInFlightRef.current.has(trimmed)) {
         dynQueueRef.current.add(trimmed)
         if (!dynTimerRef.current) {
-          dynTimerRef.current = setTimeout(() => {
-            const targetLang = dynLangRef.current
-            const batch = Array.from(dynQueueRef.current).slice(0, 30)
-            dynQueueRef.current.clear()
-            dynTimerRef.current = null
-            if (batch.length === 0 || targetLang === 'en') return
-            apiFetch<{ lang: string; translations: Record<string, string> }>('/api/i18n/translate', {
-              method: 'POST',
-              json: { lang: targetLang, texts: batch },
-            })
-              .then((res) => {
-                if (dynLangRef.current !== targetLang || !res.translations) return
-                setDynTranslations((prev) => {
-                  const next = { ...prev, ...res.translations }
-                  try {
-                    localStorage.setItem(`healix:i18n:dyn:${targetLang}`, JSON.stringify(next))
-                  } catch {
-                    // ignore
-                  }
-                  return next
-                })
-              })
-              .catch(() => {})
-          }, 80)
+          dynTimerRef.current = setTimeout(flushDynQueue, 80)
         }
       }
       return text
     },
-    [lang, dynTranslations],
+    [lang, dynTranslations, flushDynQueue],
+  )
+
+  const t = useCallback(
+    (k: TKey) => {
+      if (lang === 'en' || lang === 'hi') return translate(lang, k)
+      const bundled = bundleDict[k]
+      if (bundled && bundled.trim()) return bundled
+      const coreHit = translateExact(lang, k)
+      if (coreHit) return coreHit
+      return tr(EN_DICT[k])
+    },
+    [lang, bundleDict, tr],
   )
 
   const setLang = useCallback(
@@ -305,32 +373,79 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const login = useCallback(
     async (email: string, password: string, remember: boolean): Promise<AuthResult> => {
       try {
+        const cleanEmail = email.trim().toLowerCase()
         const res = await apiFetch<{ token: string; user: Account }>('/api/auth/login', {
           method: 'POST',
-          json: { email, password, remember },
+          json: { email: cleanEmail, password, remember },
         })
         setStoredToken(res.token, remember)
-        await refreshMe()
+        setAccount(res.user)
+        setSession({ email: res.user.email, userId: res.user.id })
+        await fetchAndApplyMe(true)
         return { ok: true }
       } catch (err) {
         return { ok: false, error: err instanceof ApiError ? err.message : 'Unable to log in.' }
       }
     },
-    [refreshMe],
+    [fetchAndApplyMe],
   )
 
   const signup = useCallback(
-    async (name: string, email: string, password: string): Promise<AuthResult> => {
+    async (payload: SignupPayload): Promise<AuthResult> => {
       try {
+        const cleanName = payload.name.trim()
+        const cleanEmail = payload.email.trim().toLowerCase()
         const res = await apiFetch<{ token: string; user: Account }>('/api/auth/register', {
           method: 'POST',
-          json: { name, email, password },
+          json: {
+            ...payload,
+            name: cleanName,
+            email: cleanEmail,
+          },
         })
         setStoredToken(res.token, true)
-        await refreshMe()
+        setAccount(res.user)
+        setSession({ email: res.user.email, userId: res.user.id })
+        await fetchAndApplyMe(true)
         return { ok: true }
       } catch (err) {
         return { ok: false, error: err instanceof ApiError ? err.message : 'Unable to create account.' }
+      }
+    },
+    [fetchAndApplyMe],
+  )
+
+  const loginWithFirebase = useCallback(
+    async (idToken: string, opts?: { remember?: boolean; displayName?: string }): Promise<AuthResult> => {
+      try {
+        const remember = opts?.remember ?? true
+        const res = await apiFetch<{ token: string; user: Account }>('/api/auth/firebase', {
+          method: 'POST',
+          json: { idToken, remember, ...(opts?.displayName ? { displayName: opts.displayName } : {}) },
+        })
+        setStoredToken(res.token, remember)
+        setAccount(res.user)
+        setSession({ email: res.user.email, userId: res.user.id })
+        await fetchAndApplyMe(true)
+        return { ok: true }
+      } catch (err) {
+        return { ok: false, error: err instanceof ApiError ? err.message : 'Unable to complete Firebase sign-in.' }
+      }
+    },
+    [fetchAndApplyMe],
+  )
+
+  const linkWithFirebase = useCallback(
+    async (idToken: string): Promise<AuthResult> => {
+      try {
+        await apiFetch('/api/auth/firebase/link', {
+          method: 'POST',
+          json: { idToken },
+        })
+        await refreshMe()
+        return { ok: true }
+      } catch (err) {
+        return { ok: false, error: err instanceof ApiError ? err.message : 'Unable to link credential.' }
       }
     },
     [refreshMe],
@@ -342,6 +457,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // clear local state regardless
     }
+    await signOutFirebaseUnified()
     setStoredToken(null)
     setSession(null)
     setAccount(null)
@@ -760,6 +876,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       try {
         const res = await apiFetch<{ conversation: Conversation }>('/api/assistant/chat', {
           method: 'POST',
+          timeoutMs: 45000,
           json: { ...opts, lang },
         })
         await refreshMe()
@@ -918,6 +1035,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       refreshMe,
       login,
       signup,
+      loginWithFirebase,
+      linkWithFirebase,
       logout,
       updateProfile,
       completeOnboarding,
@@ -968,6 +1087,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       refreshMe,
       login,
       signup,
+      loginWithFirebase,
+      linkWithFirebase,
       logout,
       updateProfile,
       completeOnboarding,

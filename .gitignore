@@ -20,6 +20,15 @@ yarn-error.log*
 .env*
 !.env.example
 
+# Firebase & Android signing secrets
+/secrets/
+secrets/
+*firebase-service-account*.json
+android/app/google-services.json
+**/google-services.json
+*.jks
+*.keystore
+
 # uploaded medical documents (private)
 /uploads/
 
@@ -29,3 +38,5 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+/dist/

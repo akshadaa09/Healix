@@ -561,3 +561,7 @@ const dictionaries: Record<Lang, Dict> = {
 export function translate(lang: Lang, key: TKey): string {
   return dictionaries[lang]?.[key] ?? en[key]
 }
+
+export function translateExact(lang: Lang, key: TKey): string | undefined {
+  return dictionaries[lang]?.[key]
+}

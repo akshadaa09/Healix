@@ -4,6 +4,7 @@ import { HealthcareScheme } from '../models/Scheme'
 import { User } from '../models/User'
 import { UserProfile } from '../models/UserProfile'
 import { Medicine, MedicineReminder, PrescriptionDocument } from '../models/Medicine'
+import { HealthContent } from '../models/PortalData'
 import { ActivityRecord, MealLog, SleepRecord, WaterIntake } from '../models/WellnessLogs'
 import { WellnessProgress } from '../models/WellnessProgress'
 import { Conversation } from '../models/Conversation'
@@ -311,6 +312,69 @@ export async function seedCatalog(): Promise<void> {
   }
   for (const s of SCHEMES_SEED) {
     await HealthcareScheme.updateOne({ slug: s.slug }, { $set: s }, { upsert: true })
+  }
+
+  // Ensure Doctor Portal & Admin Portal accounts exist idempotently
+  const docEmail = 'doctor@healix.health'
+  if (!(await User.findOne({ email: docEmail }))) {
+    const hash = await bcrypt.hash('HealixDoc@2026', 10)
+    await User.create({
+      name: 'Dr. Meera Iyer',
+      email: docEmail,
+      passwordHash: hash,
+      role: 'doctor',
+      doctorSlug: 'd1',
+      regId: 'MH-MMC-48219',
+      emailVerified: true,
+    })
+  }
+  await Doctor.updateOne(
+    { slug: 'd1', $or: [{ regId: { $exists: false } }, { regId: '' }] },
+    { $set: { regId: 'MH-MMC-48219', verificationStatus: 'verified' } },
+  )
+
+  const adminEmail = 'admin@healix.health'
+  if (!(await User.findOne({ email: adminEmail }))) {
+    const hash = await bcrypt.hash('HealixAdmin@2026', 10)
+    await User.create({
+      name: 'Operations Administrator',
+      email: adminEmail,
+      passwordHash: hash,
+      role: 'admin',
+      emailVerified: true,
+    })
+  }
+
+  if ((await HealthContent.countDocuments()) === 0) {
+    await HealthContent.insertMany([
+      {
+        code: 'CNT-101',
+        title: 'Understanding HbA1c & Fasting Glucose',
+        category: 'Preventive Guide',
+        languages: 23,
+        author: 'HEALIX Clinical Desk',
+        status: 'Published',
+        summary: 'Patient-friendly breakdown of quarterly HbA1c ranges, post-meal spikes, and safe nutrition habits.',
+      },
+      {
+        code: 'CNT-102',
+        title: 'PM-JAY Ayushman Bharat Cashless Eligibility',
+        category: 'Scheme Alert',
+        languages: 23,
+        author: 'Public Health Desk',
+        status: 'Published',
+        summary: 'Step-by-step guide to verifying ABHA & ration card documents before hospitalization.',
+      },
+      {
+        code: 'CNT-103',
+        title: 'Thyroid Tablet & Morning Tea Interaction',
+        category: 'Medicine Safety',
+        languages: 23,
+        author: 'HEALIX Clinical Desk',
+        status: 'Published',
+        summary: 'Why levothyroxine absorption improves on an empty stomach 30–60 minutes before tea or calcium.',
+      },
+    ])
   }
 }
 

@@ -14,8 +14,8 @@ export function PortalTopBar({
   rightSlot?: React.ReactNode
 }) {
   return (
-    <header className="sticky top-0 z-40 border-b border-border/60 bg-background/85 backdrop-blur-md">
-      <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-5 md:h-20 md:px-8">
+    <header className="safe-area-pt sticky top-0 z-40 border-b border-border/60 bg-background/85 backdrop-blur-md">
+      <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-3 px-4 sm:px-5 md:h-20 md:px-8">
         <div className="flex items-center gap-3">
           <Logo href="/portals" />
           <span className="hidden rounded-full bg-secondary px-3 py-1 text-[11px] font-medium text-primary sm:inline-flex">

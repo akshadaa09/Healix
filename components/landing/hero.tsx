@@ -29,7 +29,7 @@ export function Hero() {
 
   return (
     <section className="relative overflow-hidden">
-      <div className="mx-auto grid max-w-7xl gap-12 px-5 pb-16 pt-10 md:px-8 md:pt-16 lg:grid-cols-[1.05fr_1fr] lg:gap-20 lg:pb-24">
+      <div className="mx-auto grid max-w-7xl gap-10 px-4 pb-16 pt-8 sm:px-5 sm:pt-10 md:px-8 md:pt-16 lg:grid-cols-[1.05fr_1fr] lg:gap-20 lg:pb-24">
         <div className="flex flex-col justify-center gap-8">
           <motion.p
             initial={{ opacity: 0, y: 10 }}
@@ -41,7 +41,7 @@ export function Hero() {
             {t('landing.eyebrow')}
           </motion.p>
 
-          <h1 className="text-display text-5xl text-balance text-primary sm:text-6xl lg:text-7xl xl:text-[5.5rem]">
+          <h1 className="text-display text-4xl text-balance text-primary sm:text-6xl lg:text-7xl xl:text-[5.5rem]">
             {words.map((w, i) => (
               <motion.span
                 key={`${w}-${i}`}
@@ -105,14 +105,14 @@ export function Hero() {
           transition={{ duration: 1, delay: 0.2, ease }}
           className="relative mx-auto w-full max-w-md lg:max-w-none"
         >
-          <div className="relative aspect-[4/5] overflow-hidden rounded-t-[999px] rounded-b-[2.5rem] bg-secondary">
+          <div className="relative aspect-[4/3] overflow-hidden rounded-3xl bg-secondary sm:aspect-[4/5] lg:rounded-t-[999px] lg:rounded-b-[2.5rem]">
             <Image
               src="/images/hero.png"
               alt="A woman sitting by a sunlit window holding a glass of water"
               fill
               priority
               sizes="(min-width: 1024px) 45vw, 90vw"
-              className="object-cover"
+              className="object-contain lg:object-cover lg:object-top"
             />
           </div>
 
@@ -121,7 +121,7 @@ export function Hero() {
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.8, delay: 0.9, ease }}
-            className="absolute -bottom-6 left-4 flex items-center gap-4 rounded-3xl border border-border bg-card p-4 pr-6 shadow-[0_20px_60px_-30px_rgba(37,76,59,0.45)] sm:left-8"
+            className="mt-3 flex items-center gap-3.5 rounded-3xl border border-border bg-card p-3.5 shadow-[0_20px_60px_-30px_rgba(37,76,59,0.45)] lg:mt-0 lg:absolute lg:-bottom-6 lg:left-8 lg:gap-4 lg:p-4 lg:pr-6"
           >
             <ProgressRing value={0.72} size={64} stroke={6} label="Daily wellness 72%">
               <span className="text-sm font-semibold text-primary">72%</span>

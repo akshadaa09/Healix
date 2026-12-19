@@ -7,7 +7,7 @@ import { Area, AreaChart, Bar, BarChart, CartesianGrid, ResponsiveContainer, Too
 import { toast } from 'sonner'
 import { Pictogram } from '@/components/healix/pictograms'
 import { ProgressRing } from '@/components/healix/progress-ring'
-import { Btn, Card, Field, Modal, inputClass } from '@/components/healix/ui'
+import { Btn, Card, CollapsibleCard, Field, Modal, inputClass } from '@/components/healix/ui'
 import { ALARM_SOUNDS, ensureNotificationPermission, playAlarmSound, unlockAlarmAudio, type AlarmSoundId } from '@/lib/alarm'
 import { dispatchHealixAlarmTest } from '@/components/healix/alarm-runner'
 import { getLangMeta } from '@/lib/i18n'
@@ -156,19 +156,24 @@ export function HydrationTracker({ compact }: { compact?: boolean }) {
       {!fluidRestricted && pct >= 1 && <p className="text-xs text-primary">{tr('Goal reached — anything more is up to how you feel.')}</p>}
 
       {!compact && (
-        <div className="flex flex-col gap-3 rounded-2xl border border-border bg-secondary/35 p-4">
+        <CollapsibleCard
+          title={tr('Hourly water reminder & alarm')}
+          subtitle={
+            hydrationEnabled && nextReminderLabel
+              ? `${tr('Next reminder')}: ${nextReminderLabel}`
+              : tr('Set an interval chime every 1 hr or 1.5 hrs')
+          }
+          icon={<Bell className="size-4 shrink-0 text-primary" />}
+          badge={
+            <span className={cn('rounded-full px-2 py-0.5 text-[10px] font-semibold', hydrationEnabled ? 'bg-secondary text-primary' : 'bg-muted text-muted-foreground')}>
+              {hydrationEnabled ? tr('On') : tr('Paused')}
+            </span>
+          }
+          mobileCollapsed
+          className="border-border bg-secondary/35 p-3.5 sm:p-4"
+        >
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Bell className="size-4 text-primary" />
-              <div>
-                <p className="text-sm font-medium text-foreground">{tr('Hourly water reminder & alarm')}</p>
-                <p className="text-[11px] text-muted-foreground">
-                  {hydrationEnabled && nextReminderLabel
-                    ? `${tr('Next reminder')}: ${nextReminderLabel}`
-                    : tr('Set an interval chime every 1 hr or 1.5 hrs so you stay hydrated')}
-                </p>
-              </div>
-            </div>
+            <span className="text-xs font-medium text-foreground">{tr('Enable interval alarms')}</span>
             <button
               type="button"
               role="switch"
@@ -341,7 +346,7 @@ export function HydrationTracker({ compact }: { compact?: boolean }) {
             />
             <span>{tr('Also speak reminder message aloud ("Time to drink water")')}</span>
           </label>
-        </div>
+        </CollapsibleCard>
       )}
 
       <Modal open={goalOpen} onClose={() => setGoalOpen(false)} title={tr('Hydration settings')} description={tr('Customize your daily target, glass size, or medical fluid restriction.')}>

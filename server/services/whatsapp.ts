@@ -143,9 +143,9 @@ export async function sendWhatsAppMessage(params: {
         messagePreview: preview,
         status: 'failed',
         errorCode: code,
-        errorMessage: friendly,
+        errorMessage: friendly.slice(0, 480),
         ...(params.dedupeKey ? { dedupeKey: `${params.dedupeKey}-fail-${Date.now()}` } : {}),
-      })
+      }).catch(() => {})
 
       return { sent: false, status: 'failed', errorCode: code, error: friendly }
     }
@@ -157,10 +157,10 @@ export async function sendWhatsAppMessage(params: {
       category: params.category,
       messageType: useTemplate ? 'template' : 'text',
       messagePreview: preview,
-      metaMessageId,
       status: 'sent',
+      metaMessageId,
       ...(params.dedupeKey ? { dedupeKey: params.dedupeKey } : {}),
-    })
+    }).catch(() => {})
 
     return { sent: true, status: 'sent', metaMessageId }
   } catch (err) {
@@ -173,8 +173,8 @@ export async function sendWhatsAppMessage(params: {
       messagePreview: preview,
       status: 'failed',
       errorCode: 'NETWORK_ERROR',
-      errorMessage: message,
-    })
+      errorMessage: message.slice(0, 480),
+    }).catch(() => {})
     return { sent: false, status: 'failed', errorCode: 'NETWORK_ERROR', error: message }
   }
 }

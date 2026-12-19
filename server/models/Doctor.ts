@@ -22,6 +22,13 @@ export interface IDoctor extends Document {
   bio: string
   slots: string[]
   availabilityDays: string[]
+  regId?: string
+  qualifications?: string
+  certificateName?: string
+  certificateStoredFilename?: string
+  certificateMimeType?: string
+  verificationStatus?: 'verified' | 'pending' | 'rejected'
+  ownerUserId?: mongoose.Types.ObjectId
   isActive: boolean
 }
 
@@ -48,6 +55,18 @@ const DoctorSchema = new Schema<IDoctor>(
     bio: { type: String, required: true },
     slots: { type: [String], default: [] },
     availabilityDays: { type: [String], default: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] },
+    regId: { type: String, trim: true },
+    qualifications: { type: String, trim: true, maxlength: 160 },
+    certificateName: { type: String, trim: true, maxlength: 260 },
+    certificateStoredFilename: { type: String, select: false },
+    certificateMimeType: { type: String, trim: true },
+    verificationStatus: {
+      type: String,
+      enum: ['verified', 'pending', 'rejected'],
+      default: 'verified',
+      index: true,
+    },
+    ownerUserId: { type: Schema.Types.ObjectId, ref: 'User' },
     isActive: { type: Boolean, default: true },
   },
   { timestamps: true },
@@ -72,7 +91,8 @@ export interface IAppointment extends Document {
   time: string
   mode: 'In-clinic' | 'Video'
   reason: string
-  status: 'requested' | 'rescheduled' | 'cancelled'
+  doctorNote?: string
+  status: 'requested' | 'confirmed' | 'in_consultation' | 'completed' | 'rescheduled' | 'cancelled'
   referenceCode: string
   createdAt: Date
   updatedAt: Date
@@ -91,7 +111,12 @@ const AppointmentSchema = new Schema<IAppointment>(
     time: { type: String, required: true, match: /^\d{2}:\d{2}$/ },
     mode: { type: String, enum: ['In-clinic', 'Video'], required: true },
     reason: { type: String, trim: true, maxlength: 500, default: '' },
-    status: { type: String, enum: ['requested', 'rescheduled', 'cancelled'], default: 'requested' },
+    doctorNote: { type: String, trim: true, maxlength: 1000, default: '' },
+    status: {
+      type: String,
+      enum: ['requested', 'confirmed', 'in_consultation', 'completed', 'rescheduled', 'cancelled'],
+      default: 'requested',
+    },
     referenceCode: { type: String, required: true, unique: true },
   },
   { timestamps: true },

@@ -30,8 +30,8 @@ JSON:
 ${JSON.stringify(entries)}`
 
   const models = Array.from(
-    new Set([env.GEMINI_MODEL, 'gemini-2.5-flash', 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.5-flash']),
-  )
+    new Set(['gemini-2.5-flash', 'gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', env.GEMINI_MODEL, 'gemini-3.5-flash']),
+  ).filter(Boolean)
   for (const model of models) {
     try {
       const resp = await ai.models.generateContent({
@@ -85,12 +85,20 @@ export async function getOrTranslateBundle(lang: string, baseEntries: Record<str
 
   const missingKeys = Object.keys(missing)
   if (missingKeys.length > 0 && getClientOrNull()) {
-    // Translate in clean chunks of 35 keys so JSON parsing never truncates
-    for (let i = 0; i < missingKeys.length; i += 35) {
+    // Translate in clean 25-key chunks with limited concurrency so full bundles complete fast without timeouts
+    const chunks: Array<Record<string, string>> = []
+    for (let i = 0; i < missingKeys.length; i += 25) {
       const slice: Record<string, string> = {}
-      for (const k of missingKeys.slice(i, i + 35)) slice[k] = missing[k]
-      const translated = await translateChunk(lang, slice)
-      Object.assign(existing, translated)
+      for (const k of missingKeys.slice(i, i + 25)) slice[k] = missing[k]
+      chunks.push(slice)
+    }
+    const CONCURRENCY = 3
+    for (let i = 0; i < chunks.length; i += CONCURRENCY) {
+      const batch = chunks.slice(i, i + CONCURRENCY)
+      const results = await Promise.all(batch.map((slice) => translateChunk(lang, slice)))
+      for (const translated of results) {
+        Object.assign(existing, translated)
+      }
     }
 
     if (!cacheDoc) {

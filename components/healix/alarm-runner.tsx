@@ -8,6 +8,7 @@ import { Btn } from '@/components/healix/ui'
 import { playAlarmSound, stopAlarmSound, unlockAlarmAudio, type AlarmSoundId } from '@/lib/alarm'
 import { getLangMeta } from '@/lib/i18n'
 import { dosesFor, formatTime } from '@/lib/medicines'
+import { syncNativeLocalReminders } from '@/lib/native'
 import { useApp } from '@/lib/store'
 
     type ActiveAlarm =
@@ -332,7 +333,9 @@ export function AlarmRunner() {
 
       // 4. Medicine scheduled time alarm check (fires at exact scheduled time and within 60-minute window)
       if (rs.medicineAlarmEnabled !== false) {
-        const due = dosesFor(d, currToday).filter((x) => x.status === 'upcoming' || x.status === 'due')
+        const due = dosesFor(d, currToday).filter(
+          (x) => x.med.remindersEnabled !== false && (x.status === 'upcoming' || x.status === 'due'),
+        )
         for (const item of due) {
           const schedMin = toMinutes(item.time)
           const medDiff = schedMin >= 0 ? (currMin - schedMin + 1440) % 1440 : -1
@@ -467,11 +470,22 @@ export function AlarmRunner() {
     }
   }, [])
 
-  // Immediately re-check when medicine stock/dates change in database state
+  // Immediately re-check when medicine stock/dates change in database state & sync Android local notifications
   useEffect(() => {
     if (!data?.medicines) return
     window.dispatchEvent(new CustomEvent('healix:check-alarms'))
-  }, [data?.medicines])
+    void syncNativeLocalReminders({
+      medicines: data.medicines,
+      reminderSettings: data.profile.reminderSettings,
+      bedtime: data.profile.sleepScheduleBedtime,
+      wakeTime: data.profile.sleepScheduleWakeTime,
+    })
+  }, [
+    data?.medicines,
+    data?.profile.reminderSettings,
+    data?.profile.sleepScheduleBedtime,
+    data?.profile.sleepScheduleWakeTime,
+  ])
 
   if (!active) return null
 

@@ -10,6 +10,7 @@ import { AlarmRunner } from '@/components/healix/alarm-runner'
 import { LanguageSwitcher } from '@/components/healix/language-switcher'
 import { Logo, LogoMark } from '@/components/healix/logo'
 import { Pictogram } from '@/components/healix/pictograms'
+import { VoiceGuidanceBanner, VoiceHelperModal, type VoiceGuidanceData } from '@/components/healix/voice-helper'
 import { speakOutLoud, stopSpeech } from '@/lib/alarm'
 import { MODULES, type PictogramName } from '@/lib/demo-data'
 import { BADGES, totalPoints, unlockedBadges } from '@/lib/health'
@@ -54,6 +55,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [notifOpen, setNotifOpen] = useState(false)
   const [elderlyMode, setElderlyMode] = useState(false)
   const [readingPage, setReadingPage] = useState(false)
+  const [voiceHelperOpen, setVoiceHelperOpen] = useState(false)
+  const [voiceGuidance, setVoiceGuidance] = useState<VoiceGuidanceData | null>(null)
 
   useEffect(() => {
     try {
@@ -83,14 +86,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       setReadingPage(false)
       return
     }
-    const mainEl = document.querySelector('main')
-    const raw = (mainEl?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 1400)
+    const mainEl = document.querySelector('main') as HTMLElement | null
+    const raw = (mainEl?.innerText || mainEl?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 1400)
     if (!raw) return
     setReadingPage(true)
     const ok = speakOutLoud(raw, langMeta.speechLang || 'en-IN', () => setReadingPage(false))
     if (!ok) {
       setReadingPage(false)
-      toast.error(tr('Voice playback is unavailable in this browser.'))
+      toast.error(tr('Voice playback is unavailable on this device.'))
     }
   }
 
@@ -136,7 +139,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const points = totalPoints(data)
   const notifications = data.notifications || []
   const unreadCount = notifications.filter((n) => !n.read).length
-  const primaryMobile = NAV.filter((n) => ['/dashboard', '/assistant', '/diet', '/medicines'].includes(n.href))
+  const primaryMobile = NAV.filter((n) => ['/dashboard', '/symptoms', '/assistant', '/wellness'].includes(n.href))
   const moreMobile = NAV.filter((n) => !primaryMobile.includes(n))
 
   async function handleLogout() {
@@ -192,34 +195,34 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </aside>
 
       <div className="flex min-w-0 flex-col">
-        <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-3 border-b border-border/60 bg-background/85 px-5 backdrop-blur-md md:px-8">
-          <div className="lg:hidden">
+        <header className="safe-area-pt sticky top-0 z-30 flex min-h-14 items-center justify-between gap-2 border-b border-border/60 bg-background/85 px-3.5 backdrop-blur-md sm:min-h-16 sm:gap-3 sm:px-5 md:px-8">
+          <div className="flex shrink-0 items-center gap-2 lg:hidden">
             <Logo href="/dashboard" />
           </div>
           <p className="hidden text-sm text-muted-foreground lg:block">
             {new Date().toLocaleDateString(langMeta.speechLang || 'en-IN', { weekday: 'long', day: 'numeric', month: 'long' })}
           </p>
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={toggleElderlyMode}
               title={tr('Toggle Elderly-Friendly Mode (larger bold controls & audio assistance)')}
               className={cn(
-                'inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition',
+                'hidden h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition sm:inline-flex',
                 elderlyMode
                   ? 'border-primary bg-primary text-primary-foreground'
                   : 'border-border bg-card text-foreground hover:border-primary/40',
               )}
             >
               <Eye className="size-3.5" aria-hidden="true" />
-              <span className="hidden sm:inline">{tr('Elderly Mode')}</span>
+              <span className="hidden md:inline">{tr('Elderly Mode')}</span>
             </button>
             <button
               type="button"
               onClick={toggleReadPageAloud}
               title={tr('Listen to this page read aloud')}
               className={cn(
-                'inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition',
+                'hidden h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition sm:inline-flex',
                 readingPage
                   ? 'border-primary bg-secondary text-primary'
                   : 'border-border bg-card text-foreground hover:border-primary/40',
@@ -247,7 +250,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <button
                 type="button"
                 onClick={() => setNotifOpen((o) => !o)}
-                className="relative flex size-9 cursor-pointer items-center justify-center rounded-full border border-border bg-card text-foreground transition hover:border-primary/40"
+                className="relative flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-card text-foreground transition hover:border-primary/40 sm:size-9"
                 aria-label={t('notif.title')}
                 aria-expanded={notifOpen}
               >
@@ -259,7 +262,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 )}
               </button>
               {notifOpen && (
-                <div className="absolute right-0 top-11 z-50 w-80 rounded-3xl border border-border bg-card p-4 shadow-[0_20px_50px_-24px_rgba(37,76,59,0.45)] sm:w-96">
+                <div className="fixed inset-x-3 top-[calc(3.75rem+env(safe-area-inset-top,0px))] z-50 rounded-3xl border border-border bg-card p-4 shadow-[0_20px_50px_-24px_rgba(37,76,59,0.45)] sm:inset-x-auto sm:absolute sm:right-0 sm:top-11 sm:w-96">
                   <div className="mb-3 flex items-center justify-between">
                     <Link href="/notifications" onClick={() => setNotifOpen(false)} className="font-serif text-lg text-primary hover:underline">
                       {t('notif.title')}
@@ -321,13 +324,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 </div>
               )}
             </div>
-            <LanguageSwitcher />
+            <LanguageSwitcher compact />
+            <Link
+              href="/profile"
+              aria-label={t('nav.profile')}
+              className="flex size-8 shrink-0 items-center justify-center rounded-full bg-secondary font-serif text-sm text-primary sm:size-9 lg:hidden"
+            >
+              {(data.profile.fullName || account?.name || 'H').charAt(0)}
+            </Link>
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-6xl flex-1 px-5 pb-32 pt-8 md:px-8 lg:pb-16">
+        <main className="mx-auto w-full max-w-6xl flex-1 overflow-x-clip px-3 pb-24 pt-3 sm:px-5 sm:pt-7 md:px-8 lg:pb-16">
+          <VoiceGuidanceBanner guidance={voiceGuidance} onDismiss={() => setVoiceGuidance(null)} />
           <AnimatePresence mode="wait">
-            <motion.div key={pathname} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}>
+            <motion.div key={pathname} className="w-full min-w-0" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}>
               {children}
             </motion.div>
           </AnimatePresence>
@@ -335,19 +346,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </div>
 
       {/* Mobile bottom navigation */}
-      <nav aria-label="Mobile app" className="fixed inset-x-3 bottom-3 z-40 flex items-center justify-between rounded-3xl border border-border bg-card/95 px-2 py-2 shadow-[0_20px_50px_-24px_rgba(37,76,59,0.45)] backdrop-blur lg:hidden">
+      <nav aria-label="Mobile app" className="fixed inset-x-2 bottom-[calc(0.5rem+env(safe-area-inset-bottom,0px))] z-40 flex items-center justify-between gap-0.5 rounded-3xl border border-border bg-card/95 px-1.5 py-1.5 shadow-[0_20px_50px_-24px_rgba(37,76,59,0.45)] backdrop-blur sm:inset-x-3 sm:bottom-[calc(0.75rem+env(safe-area-inset-bottom,0px))] sm:px-2 sm:py-2 lg:hidden">
         {primaryMobile.map((item) => {
           const active = isActive(item.href)
           return (
-            <Link key={item.href} href={item.href} aria-current={active ? 'page' : undefined} className={cn('flex flex-1 flex-col items-center gap-1 rounded-2xl py-1.5 text-[10px] font-medium', active ? 'bg-secondary text-primary' : 'text-muted-foreground')}>
+            <Link key={item.href} href={item.href} aria-current={active ? 'page' : undefined} className={cn('flex min-w-0 flex-1 flex-col items-center gap-0.5 rounded-2xl px-1 py-1.5 text-[10px] font-medium', active ? 'bg-secondary text-primary' : 'text-muted-foreground')}>
               <NavIcon item={item} />
-              <span className="max-w-16 truncate">{t(item.label)}</span>
+              <span className="max-w-full truncate">{t(item.label)}</span>
             </Link>
           )
         })}
-        <button type="button" onClick={() => setMoreOpen(true)} className={cn('flex flex-1 cursor-pointer flex-col items-center gap-1 rounded-2xl py-1.5 text-[10px] font-medium', moreMobile.some((m) => isActive(m.href)) ? 'bg-secondary text-primary' : 'text-muted-foreground')} aria-haspopup="dialog" aria-expanded={moreOpen}>
+        <button type="button" onClick={() => setMoreOpen(true)} className={cn('flex min-w-0 flex-1 cursor-pointer flex-col items-center gap-0.5 rounded-2xl px-1 py-1.5 text-[10px] font-medium', moreMobile.some((m) => isActive(m.href)) ? 'bg-secondary text-primary' : 'text-muted-foreground')} aria-haspopup="dialog" aria-expanded={moreOpen}>
           <MoreHorizontal className="size-5" aria-hidden="true" />
-          {t('nav.more')}
+          <span className="max-w-full truncate">{t('nav.more')}</span>
         </button>
       </nav>
 
@@ -358,7 +369,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               role="dialog"
               aria-modal="true"
               aria-label={t('nav.more')}
-              className="absolute inset-x-0 bottom-0 rounded-t-3xl bg-card p-5 pb-8"
+              className="safe-area-pb absolute inset-x-0 bottom-0 max-h-[85dvh] overflow-y-auto rounded-t-3xl bg-card p-5 pb-8"
               initial={{ y: '100%' }}
               animate={{ y: 0 }}
               exit={{ y: '100%' }}
@@ -371,13 +382,42 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   <X className="size-4" />
                 </button>
               </div>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
                 {moreMobile.map((item) => (
-                  <Link key={item.href} href={item.href} className={cn('flex flex-col items-center gap-2 rounded-2xl border p-3 text-center text-xs', isActive(item.href) ? 'border-primary bg-secondary text-primary' : 'border-border text-foreground')}>
+                  <Link key={item.href} href={item.href} className={cn('flex min-h-20 flex-col items-center justify-center gap-2 rounded-2xl border p-3 text-center text-xs font-medium', isActive(item.href) ? 'border-primary bg-secondary text-primary' : 'border-border text-foreground')}>
                     <NavIcon item={item} className="size-6 text-primary" />
-                    {t(item.label)}
+                    <span className="leading-tight">{t(item.label)}</span>
                   </Link>
                 ))}
+              </div>
+              <div className="mt-3 grid grid-cols-2 gap-2 sm:hidden">
+                <button
+                  type="button"
+                  onClick={() => {
+                    toggleElderlyMode()
+                    setMoreOpen(false)
+                  }}
+                  className={cn(
+                    'flex cursor-pointer items-center justify-center gap-1.5 rounded-full border py-2 text-xs font-medium',
+                    elderlyMode ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-card text-foreground',
+                  )}
+                >
+                  <Eye className="size-3.5" /> {tr('Elderly Mode')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    toggleReadPageAloud()
+                    setMoreOpen(false)
+                  }}
+                  className={cn(
+                    'flex cursor-pointer items-center justify-center gap-1.5 rounded-full border py-2 text-xs font-medium',
+                    readingPage ? 'border-primary bg-secondary text-primary' : 'border-border bg-card text-foreground',
+                  )}
+                >
+                  {readingPage ? <VolumeX className="size-3.5" /> : <Volume2 className="size-3.5" />}
+                  {readingPage ? tr('Stop Audio') : tr('Listen')}
+                </button>
               </div>
               <div className="mt-4 flex flex-col gap-2">
                 <a href="tel:112" className="flex items-center justify-center gap-2 rounded-full border border-destructive/30 py-2.5 text-sm font-medium text-destructive">
@@ -402,23 +442,34 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </AnimatePresence>
       <AlarmRunner />
       {elderlyMode && (
-        <div className="fixed bottom-20 left-4 z-40 flex flex-wrap items-center gap-2 rounded-full border-2 border-primary bg-card/95 px-3 py-2 shadow-xl backdrop-blur lg:bottom-6 lg:left-72">
+        <div className="fixed inset-x-2 bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] z-40 flex items-center justify-center gap-1.5 rounded-full border-2 border-primary bg-card/95 px-2.5 py-1.5 shadow-xl backdrop-blur sm:inset-x-auto sm:left-4 lg:bottom-6 lg:left-72">
           <button
             type="button"
             onClick={toggleReadPageAloud}
-            className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-primary px-4 py-2 text-sm font-bold text-primary-foreground"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-primary px-3 py-1.5 text-xs font-bold text-primary-foreground sm:px-4 sm:py-2 sm:text-sm"
           >
-            {readingPage ? <VolumeX className="size-4" /> : <Volume2 className="size-4" />}
+            {readingPage ? <VolumeX className="size-3.5 sm:size-4" /> : <Volume2 className="size-3.5 sm:size-4" />}
             {readingPage ? tr('Stop Reading') : tr('Listen to Page')}
           </button>
-          <Link
-            href="/assistant"
-            className="inline-flex items-center gap-2 rounded-full border-2 border-primary bg-secondary px-4 py-2 text-sm font-bold text-primary"
+          <button
+            type="button"
+            onClick={() => setVoiceHelperOpen(true)}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border-2 border-primary bg-secondary px-3 py-1.5 text-xs font-bold text-primary transition hover:bg-secondary/80 sm:px-4 sm:py-2 sm:text-sm"
           >
-            <Mic className="size-4" /> {tr('Voice Helper')}
-          </Link>
+            <Mic className="size-3.5 sm:size-4" /> {tr('Voice Helper')}
+          </button>
         </div>
       )}
+      <VoiceHelperModal
+        open={voiceHelperOpen}
+        onClose={() => setVoiceHelperOpen(false)}
+        onReadPage={toggleReadPageAloud}
+        onNavigateWithGuidance={(route, guidance) => {
+          setVoiceGuidance(guidance)
+          const target = guidance.navigateUrl || route
+          router.push(target)
+        }}
+      />
     </div>
   )
 }

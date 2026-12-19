@@ -5,12 +5,14 @@ import { useSearchParams } from 'next/navigation'
 import { Bell, Calendar, CheckCircle2, Clock, Crosshair, ExternalLink, Loader2, MapPin, MessageCircle, Navigation, Phone, Pill, Plus, Search, Star, Stethoscope, Trash2, Video, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { Btn, Card, Chip, Field, Modal, PageHeader, Tabs, inputClass } from '@/components/healix/ui'
+import { Btn, Card, Chip, CollapsibleCard, Field, Modal, PageHeader, Tabs, inputClass } from '@/components/healix/ui'
 import { ApiError, apiFetch } from '@/lib/api'
 import type { Appointment, RecurringVisitReminder } from '@/lib/health'
 import { formatTime } from '@/lib/medicines'
+import { getCurrentPositionUnified } from '@/lib/native'
 import { useApp } from '@/lib/store'
 import { cn } from '@/lib/utils'
+import { validateAppointmentDateTime, validatePersonName, validatePhoneNumber } from '@/lib/validation'
 
 type NearbyDoctorPlace = {
   id: string
@@ -83,6 +85,7 @@ function buildDoctorWhatsAppUrl(phoneRaw: string, msg: string): string {
 export function Doctors() {
   const params = useSearchParams()
   const initialIssue = params.get('issue') || params.get('specialty') || params.get('q') || ''
+  const initialCity = (params.get('city') || '').trim()
   const { t, tr, data, account, today, updateProfile, rescheduleAppointment, cancelAppointment, refreshMe } = useApp()
 
   const [tab, setTab] = useState<'browse' | 'appointments' | 'vaccinations'>('browse')
@@ -226,21 +229,33 @@ export function Doctors() {
   async function submitBooking(e: React.FormEvent) {
     e.preventDefault()
     if (!bookPlace) return
+
+    if (apptForm.patientName.trim()) {
+      const nCheck = validatePersonName(apptForm.patientName, { label: 'Patient name', required: false })
+      if (!nCheck.ok) return toast.error(nCheck.error || 'Enter a valid patient name.')
+    }
+    if (apptForm.patientPhone.trim()) {
+      const pCheck = validatePhoneNumber(apptForm.patientPhone, { required: false, label: 'Patient phone' })
+      if (!pCheck.ok) return toast.error(pCheck.error || 'Enter a valid patient mobile number.')
+    }
+    const dtCheck = validateAppointmentDateTime(apptForm.date, apptForm.time)
+    if (!dtCheck.ok) return toast.error(dtCheck.error || 'Choose a valid future appointment date and time.')
+
     setBookingBusy(true)
     try {
       const res = await apiFetch<{ appointment: Appointment }>('/api/doctors/appointments', {
         method: 'POST',
         json: {
           doctorId: bookPlace.id,
-          doctorName: bookPlace.name,
-          doctorSpecialty: bookPlace.primaryType || matchedCategory || issueQuery || 'Specialist',
-          hospital: bookPlace.name,
-          city: locationLabel || 'India',
-          phone: apptForm.receptionistPhone || bookPlace.phone,
+          doctorName: bookPlace.name.slice(0, 160),
+          doctorSpecialty: (bookPlace.primaryType || matchedCategory || issueQuery || 'Specialist').slice(0, 120),
+          hospital: bookPlace.name.slice(0, 200),
+          city: (locationLabel || 'India').slice(0, 120),
+          phone: (apptForm.receptionistPhone || bookPlace.phone || '').slice(0, 40),
           date: apptForm.date,
           time: apptForm.time,
           mode: apptForm.mode,
-          reason: apptForm.reason,
+          reason: (apptForm.reason || '').slice(0, 500),
         },
       })
       await refreshMe()
@@ -325,54 +340,77 @@ export function Doctors() {
   )
 
   const detectGpsLocation = useCallback(
-    (issueOverride?: string) => {
+    async (issueOverride?: string) => {
       const targetIssue = issueOverride ?? issueQuery
-      if (typeof window === 'undefined' || !('geolocation' in navigator)) {
-        setLocationError('GPS geolocation is unavailable in this browser. Search any city, town or PIN code in India below.')
-        return
-      }
       setLocating(true)
       setLocationError('')
-      navigator.geolocation.getCurrentPosition(
-        async (pos) => {
-          const lat = pos.coords.latitude
-          const lng = pos.coords.longitude
-          setCoords({ lat, lng })
-          let label = `Current GPS (${lat.toFixed(4)}, ${lng.toFixed(4)})`
-          try {
-            const rev = await apiFetch<{ label: string }>(`/api/nearby/reverse?lat=${lat}&lng=${lng}`)
-            if (rev?.label) label = rev.label
-          } catch {
-            // keep coordinate fallback
-          }
-          setLocationLabel(label)
-          setLocating(false)
-          await fetchDoctorsByCoords(lat, lng, label, targetIssue)
-        },
-        async () => {
-          setLocating(false)
-          if (data?.profile.location) {
-            await geocodeAndFetch(data.profile.location, targetIssue)
-          } else {
-            setLocationError('Location permission denied. Enter your city, town, or PIN code anywhere in India below.')
-          }
-        },
-        { enableHighAccuracy: true, timeout: 10000, maximumAge: 120000 },
-      )
+      try {
+        const pos = await getCurrentPositionUnified({ enableHighAccuracy: true, timeout: 10000 })
+        const lat = pos.lat
+        const lng = pos.lng
+        setCoords({ lat, lng })
+        let label = `Current GPS (${lat.toFixed(4)}, ${lng.toFixed(4)})`
+        try {
+          const rev = await apiFetch<{ label: string }>(`/api/nearby/reverse?lat=${lat}&lng=${lng}`)
+          if (rev?.label) label = rev.label
+        } catch {
+          // keep coordinate fallback
+        }
+        setLocationLabel(label)
+        setLocating(false)
+        await fetchDoctorsByCoords(lat, lng, label, targetIssue)
+      } catch (err) {
+        setLocating(false)
+        const code = err instanceof Error ? err.message : ''
+        if (data?.profile.location) {
+          await geocodeAndFetch(data.profile.location, targetIssue)
+        } else {
+          setLocationError(
+            code === 'PERMISSION_DENIED'
+              ? 'Location permission was declined. Enter any city, town, or PIN code in India below.'
+              : 'GPS unavailable or disabled. Enter your city, town, or PIN code in India below.',
+          )
+        }
+      }
     },
     [data?.profile.location, fetchDoctorsByCoords, geocodeAndFetch, issueQuery],
   )
 
+  const lastAppliedQueryRef = useRef('')
+
   useEffect(() => {
-    if (!data || initRef.current) return
-    initRef.current = true
-    const issueToUse =
-      initialIssue ||
-      (latestSymptom?.symptoms?.length ? latestSymptom.symptoms[0] : '') ||
-      'General Physician'
-    setIssueQuery(issueToUse)
-    detectGpsLocation(issueToUse)
-  }, [data, initialIssue, latestSymptom, detectGpsLocation])
+    if (!data) return
+    const querySignature = `${initialIssue}|${initialCity}`
+    if (!initRef.current) {
+      initRef.current = true
+      lastAppliedQueryRef.current = querySignature
+      const issueToUse =
+        initialIssue ||
+        (latestSymptom?.symptoms?.length ? latestSymptom.symptoms[0] : '') ||
+        'General Physician'
+      setIssueQuery(issueToUse)
+      if (initialCity) {
+        setCityQuery(initialCity)
+        void geocodeAndFetch(initialCity, issueToUse)
+      } else {
+        void detectGpsLocation(issueToUse)
+      }
+      return
+    }
+    if (querySignature !== lastAppliedQueryRef.current && (initialIssue || initialCity)) {
+      lastAppliedQueryRef.current = querySignature
+      const nextIssue = initialIssue || issueQuery || 'General Physician'
+      setIssueQuery(nextIssue)
+      if (initialCity) {
+        setCityQuery(initialCity)
+        void geocodeAndFetch(initialCity, nextIssue)
+      } else if (coords) {
+        void fetchDoctorsByCoords(coords.lat, coords.lng, locationLabel, nextIssue)
+      } else {
+        void detectGpsLocation(nextIssue)
+      }
+    }
+  }, [data, initialIssue, initialCity, latestSymptom, detectGpsLocation, geocodeAndFetch, fetchDoctorsByCoords, coords, locationLabel, issueQuery])
 
   if (!data) return null
   const appointments = data.appointments || []
@@ -491,7 +529,7 @@ export function Doctors() {
   }
 
   return (
-    <div className="flex flex-col gap-8">
+    <div className="flex flex-col gap-4 sm:gap-8">
       <PageHeader
         eyebrow={t('nav.doctors')}
         title={t('doc.title')}
@@ -608,16 +646,23 @@ export function Doctors() {
                 </Btn>
               </form>
 
-              <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1">
-                {HEALTH_ISSUES.map((h) => (
-                  <Chip
-                    key={h.id}
-                    active={issueQuery.toLowerCase() === h.id.toLowerCase()}
-                    onClick={() => applyIssueFilter(h.id)}
-                  >
-                    {tr(h.label)}
-                  </Chip>
-                ))}
+              <div className="flex flex-wrap gap-2 pt-0.5">
+                {HEALTH_ISSUES.map((h) => {
+                  const qLower = issueQuery.toLowerCase()
+                  const isActive =
+                    qLower === h.id.toLowerCase() ||
+                    (h.id === 'General Physician' && /fever|cold|flu|general/i.test(qLower))
+                  return (
+                    <Chip
+                      key={h.id}
+                      active={isActive}
+                      onClick={() => applyIssueFilter(h.id)}
+                      className="h-8 px-3.5 text-xs sm:h-9"
+                    >
+                      {tr(h.label)}
+                    </Chip>
+                  )
+                })}
               </div>
             </div>
           </Card>
@@ -665,8 +710,12 @@ export function Doctors() {
                     {tr('No listings rated 4.0★ or above matched closely right nearby — see additional local clinics below.')}
                   </Card>
                 ) : (
-                  <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-                    {topRated.map((doc) => renderDoctorCard(doc, true))}
+                  <div className="no-scrollbar -mx-3 flex snap-x snap-mandatory gap-3 overflow-x-auto px-3 pb-1 md:mx-0 md:grid md:grid-cols-2 md:gap-4 md:overflow-visible md:px-0 lg:grid-cols-3">
+                    {topRated.map((doc) => (
+                      <div key={doc.id} className="w-[84vw] max-w-sm shrink-0 snap-start md:w-auto md:max-w-none">
+                        {renderDoctorCard(doc, true)}
+                      </div>
+                    ))}
                   </div>
                 )}
               </section>
@@ -682,8 +731,12 @@ export function Doctors() {
                       {tr('Local practitioners under 4.0★ or newly listed without public Google ratings yet, sorted by distance.')}
                     </p>
                   </div>
-                  <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-                    {otherNearby.map((doc) => renderDoctorCard(doc, false))}
+                  <div className="no-scrollbar -mx-3 flex snap-x snap-mandatory gap-3 overflow-x-auto px-3 pb-1 md:mx-0 md:grid md:grid-cols-2 md:gap-4 md:overflow-visible md:px-0 lg:grid-cols-3">
+                    {otherNearby.map((doc) => (
+                      <div key={doc.id} className="w-[84vw] max-w-sm shrink-0 snap-start md:w-auto md:max-w-none">
+                        {renderDoctorCard(doc, false)}
+                      </div>
+                    ))}
                   </div>
                 </section>
               )}

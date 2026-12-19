@@ -1,5 +1,6 @@
 import { Hero } from '@/components/landing/hero'
 import { LandingHeader } from '@/components/landing/landing-header'
+import { NativeHomeGate } from '@/components/landing/native-home-gate'
 import {
   AiShowcase,
   FinalCta,
@@ -11,7 +12,7 @@ import {
 
 export default function HomePage() {
   return (
-    <>
+    <NativeHomeGate>
       <LandingHeader />
       <main>
         <Hero />
@@ -22,6 +23,6 @@ export default function HomePage() {
         <FinalCta />
       </main>
       <Footer />
-    </>
+    </NativeHomeGate>
   )
 }

@@ -6,7 +6,7 @@ import { ArrowLeft, Award, Bookmark, Brain, CheckCircle2, Dumbbell, Flame, Footp
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { BreathingWidget } from '@/components/healix/breathing-widget'
-import { Btn, Card, Chip, Modal, PageHeader, Tabs, inputClass } from '@/components/healix/ui'
+import { Btn, Card, Chip, CollapsibleCard, Modal, PageHeader, Tabs, inputClass } from '@/components/healix/ui'
 import { ApiError, apiFetch } from '@/lib/api'
 import { BADGES, totalPoints, unlockedBadges } from '@/lib/health'
 import { useApp } from '@/lib/store'
@@ -280,49 +280,49 @@ export function WellnessLibrary() {
   const badges = unlockedBadges(data)
 
   return (
-    <div className="flex flex-col gap-8">
+    <div className="flex flex-col gap-4 sm:gap-8">
       <PageHeader
         eyebrow={t('nav.wellness')}
         title={t('well.title')}
         description={tr('AI-sequenced yoga, 5-minute meditation & follow-up exercise matched to your diet and health profile — plus guided videos and breathing studio.')}
       />
 
-      <Card className="border-primary/20 bg-gradient-to-br from-card via-secondary/35 to-accent/35">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5">
-            <div className="flex size-12 shrink-0 items-center justify-center rounded-2xl bg-primary text-primary-foreground shadow-sm">
-              <Trophy className="size-6" />
+      <Card className="border-primary/20 bg-gradient-to-br from-card via-secondary/35 to-accent/35 p-3.5 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="flex size-10 shrink-0 items-center justify-center rounded-2xl bg-primary text-primary-foreground shadow-sm sm:size-12">
+              <Trophy className="size-5 sm:size-6" />
             </div>
             <div>
-              <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-primary">
-                {tr('Wellness Achievements & Milestones')}
+              <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-primary sm:text-[11px]">
+                {tr('Wellness Milestones')}
               </p>
-              <h2 className="font-serif text-2xl text-foreground">
-                {points} {tr('pts')} · {badges.length}/{BADGES.length} {tr('badges unlocked')}
+              <h2 className="font-serif text-lg text-foreground sm:text-2xl">
+                {points} {tr('pts')} · {badges.length}/{BADGES.length} {tr('badges')}
               </h2>
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-card px-3 py-1.5 text-xs font-medium text-primary shadow-xs">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            <span className="inline-flex items-center gap-1 rounded-full bg-card px-2.5 py-1 text-[11px] font-medium text-primary shadow-xs sm:px-3 sm:py-1.5 sm:text-xs">
               <Flame className="size-3.5 text-chart-2" />
-              {sessions.length} {tr('breathing sessions')}
+              {sessions.length} {tr('breathing')}
             </span>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-card px-3 py-1.5 text-xs font-medium text-primary shadow-xs">
+            <span className="inline-flex items-center gap-1 rounded-full bg-card px-2.5 py-1 text-[11px] font-medium text-primary shadow-xs sm:px-3 sm:py-1.5 sm:text-xs">
               <Award className="size-3.5 text-primary" />
-              {favorites.length} {tr('saved routines')}
+              {favorites.length} {tr('saved')}
             </span>
           </div>
         </div>
         {badges.length > 0 && (
-          <div className="mt-4 flex flex-wrap gap-2 border-t border-border/50 pt-3">
+          <div className="mt-3 flex flex-wrap gap-1.5 border-t border-border/50 pt-2.5 sm:gap-2 sm:pt-3">
             {badges.map((bId) => {
               const badgeObj = BADGES.find((b) => b.id === bId)
               return (
                 <span
                   key={bId}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-primary/20 bg-card px-3 py-1 text-xs font-medium text-primary"
+                  className="inline-flex max-w-full items-center gap-1 rounded-full border border-primary/20 bg-card px-2.5 py-0.5 text-[11px] font-medium text-primary sm:px-3 sm:py-1 sm:text-xs"
                 >
-                  <Sparkles className="size-3" /> {tr(badgeObj?.title || bId)}
+                  <Sparkles className="size-3 shrink-0" /> {tr(badgeObj?.title || bId)}
                 </span>
               )
             })}
@@ -449,11 +449,11 @@ export function WellnessLibrary() {
                   </p>
                 )}
 
-                <div className="grid gap-3 md:grid-cols-2">
+                <div className="no-scrollbar -mx-3 flex snap-x snap-mandatory gap-3 overflow-x-auto px-3 pb-1 md:mx-0 md:grid md:grid-cols-2 md:overflow-visible md:px-0">
                   {flowPlan.steps.map((st) => {
                     const isMed = st.kind === 'meditation' || st.kind === 'recovery'
                     return (
-                      <div key={st.order} className="flex flex-col gap-2.5 rounded-2xl border border-border bg-card p-4">
+                      <div key={st.order} className="flex w-[84vw] max-w-sm shrink-0 snap-start flex-col gap-2.5 rounded-2xl border border-border bg-card p-4 md:w-auto md:max-w-none">
                         <div className="flex items-center justify-between gap-2">
                           <span className="inline-flex items-center gap-1.5 rounded-full bg-secondary px-2.5 py-0.5 text-[11px] font-semibold text-primary">
                             {isMed ? <Brain className="size-3.5" /> : <Dumbbell className="size-3.5" />}
@@ -512,18 +512,23 @@ export function WellnessLibrary() {
           </Card>
 
           {/* AI Wellness & Exercise Q&A Coach */}
-          <Card className="flex flex-col gap-3">
-            <div className="flex items-center gap-2">
-              <MessageSquare className="size-4 text-primary" />
-              <p className="font-medium text-foreground">{tr('Ask AI Yoga & Exercise Coach')}</p>
-            </div>
+          <CollapsibleCard
+            title={tr('Ask AI Yoga & Exercise Coach')}
+            subtitle={tr('Ask about poses, meditation timing, or gentle routines')}
+            icon={<MessageSquare className="size-4 shrink-0 text-primary" />}
+            mobileCollapsed
+          >
             <div className="flex flex-wrap gap-1.5">
               {[
                 'What exercise fits after my current diet plan?',
                 'Should I meditate before or after stretching?',
                 'Gentle 10-min sequence if I slept poorly today?',
               ].map((q) => (
-                <Chip key={q} onClick={() => void askWellnessCoach(q)}>
+                <Chip
+                  key={q}
+                  className="h-auto min-h-9 w-full justify-start rounded-2xl py-2 text-left leading-snug whitespace-normal break-words sm:w-auto sm:rounded-full sm:px-4"
+                  onClick={() => void askWellnessCoach(q)}
+                >
                   {tr(q)}
                 </Chip>
               ))}
@@ -539,7 +544,7 @@ export function WellnessLibrary() {
                 value={coachQuestion}
                 onChange={(e) => setCoachQuestion(e.target.value)}
                 placeholder={tr('Ask anything about yoga, workouts, meditation order, or diet timing…')}
-                className={cn(inputClass, 'min-w-[220px] flex-1')}
+                className={cn(inputClass, 'w-full sm:min-w-[220px] sm:flex-1')}
               />
               <Btn type="submit" variant="secondary" disabled={askingCoach || coachQuestion.trim().length < 3}>
                 {askingCoach ? <Loader2 className="animate-spin size-4" /> : <Sparkles className="size-4" />}
@@ -551,7 +556,7 @@ export function WellnessLibrary() {
                 {coachAnswer}
               </div>
             )}
-          </Card>
+          </CollapsibleCard>
 
           {/* Curated Guided YouTube Video Library */}
           <div ref={videoSectionRef} className="flex flex-col gap-4">
@@ -563,7 +568,7 @@ export function WellnessLibrary() {
                 }}
                 className="flex flex-wrap gap-2"
               >
-                <div className="relative flex-1 min-w-[220px]">
+                <div className="relative w-full sm:min-w-[220px] sm:flex-1">
                   <Search className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
                   <input
                     value={search}
@@ -607,7 +612,13 @@ export function WellnessLibrary() {
             ) : videos.length === 0 && !errorMsg ? (
               <Card className="py-12 text-center text-sm text-muted-foreground">{tr('No videos found for this query.')}</Card>
             ) : (
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{videos.map(renderVideoCard)}</div>
+              <div className="no-scrollbar -mx-3 flex snap-x snap-mandatory gap-3 overflow-x-auto px-3 pb-1 sm:mx-0 sm:grid sm:grid-cols-2 sm:gap-4 sm:overflow-visible sm:px-0 lg:grid-cols-3">
+                {videos.map((v) => (
+                  <div key={v.videoId} className="w-[78vw] max-w-xs shrink-0 snap-start sm:w-auto sm:max-w-none">
+                    {renderVideoCard(v)}
+                  </div>
+                ))}
+              </div>
             )}
           </div>
         </div>

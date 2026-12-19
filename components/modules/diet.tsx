@@ -10,7 +10,7 @@ import { BreathingWidget } from '@/components/healix/breathing-widget'
 import { NutritionPieChart, VitaminsBadges } from '@/components/healix/nutrition-charts'
 import { PictogramBadge } from '@/components/healix/pictograms'
 import { HydrationTracker, SleepCard, WeeklyChart, useToday } from '@/components/healix/trackers'
-import { Btn, Card, Chip, Field, Modal, PageHeader, Tabs, inputClass } from '@/components/healix/ui'
+import { Btn, Card, Chip, CollapsibleCard, Field, Modal, PageHeader, Tabs, inputClass } from '@/components/healix/ui'
 import { ALARM_SOUNDS, ensureNotificationPermission, playAlarmSound, unlockAlarmAudio, type AlarmSoundId } from '@/lib/alarm'
 import { apiFetch } from '@/lib/api'
 import { FOOD_CATEGORIES, type MealSlot } from '@/lib/demo-data'
@@ -163,6 +163,7 @@ export function Diet() {
   const router = useRouter()
   const initial = params.get('tab') as Tab
   const fromAssistant = params.get('fromAssistant') === '1'
+  const autoPlan = params.get('autoPlan') === '1'
   const topicParam = (params.get('topic') || '').trim()
   const [tab, setTabState] = useState<Tab>(TABS.includes(initial) ? initial : 'meals')
   const {
@@ -363,6 +364,31 @@ export function Diet() {
     })
   }
   const initSyncRef = useRef(false)
+  const autoPlanTriggeredRef = useRef('')
+
+  useEffect(() => {
+    if (TABS.includes(initial)) {
+      setTabState(initial)
+    }
+  }, [initial])
+
+  useEffect(() => {
+    if (!data || !autoPlan) return
+    const key = `${autoPlan}|${topicParam}`
+    if (autoPlanTriggeredRef.current === key) return
+    autoPlanTriggeredRef.current = key
+    setTabState('meals')
+    if (topicParam) {
+      setDailyCtx((prev) => ({
+        ...prev,
+        topicNote: topicParam,
+        wantToEat: prev.wantToEat || topicParam,
+      }))
+    }
+    setShowProfileFieldsInPlanModal(!Boolean(data.profile.dietProfile?.nutritionOnboarded))
+    setPlanError('')
+    setCheckInOpen(true)
+  }, [data, autoPlan, topicParam])
 
   const [bmiHeight, setBmiHeight] = useState('')
   const [bmiWeight, setBmiWeight] = useState('')
@@ -619,7 +645,7 @@ export function Diet() {
   }
 
   return (
-    <div className="flex flex-col gap-8">
+    <div className="flex flex-col gap-4 sm:gap-8">
       <PageHeader
         eyebrow={t('nav.diet')}
         title={t('diet.title')}
@@ -659,12 +685,12 @@ export function Diet() {
       />
 
       {tab === 'meals' && (
-        <div className="flex flex-col gap-8">
-          <Card className="flex flex-col gap-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
+        <div className="flex flex-col gap-4 sm:gap-8">
+          <Card className="flex flex-col gap-3 sm:gap-4">
+            <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
+              <div className="min-w-0 flex-1">
                 <p className="text-sm font-medium text-foreground">{tr('Your AI nutrition preferences')}</p>
-                <p className="text-xs text-muted-foreground">
+                <p className="truncate text-xs text-muted-foreground">
                   {isNutritionOnboarded
                     ? `${tr(onbForm.food)} · ${tr(onbForm.preferredCuisine)} · ${tr(onbForm.budget)}${onbForm.dislikedFoods ? ` · Avoids: ${onbForm.dislikedFoods}` : ''}`
                     : tr('Complete a quick 1-minute profile setup so Healix tailors every meal plan to your tastes and goals.')}
@@ -678,7 +704,7 @@ export function Diet() {
               </div>
             </div>
 
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-1.5 sm:gap-2">
               {FOOD_PREFS.map((f) => (
                 <Chip
                   key={f}
@@ -693,18 +719,18 @@ export function Diet() {
                 </Chip>
               ))}
             </div>
-            <p className="text-xs leading-relaxed text-muted-foreground">
+            <p className="hidden text-xs leading-relaxed text-muted-foreground sm:block">
               {tr('Meal plans are general wellness suggestions, not medical nutrition therapy. Consult a doctor or dietitian for therapeutic diets.')}
             </p>
           </Card>
 
-          <section ref={planSectionRef} className="flex flex-col gap-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+          <section ref={planSectionRef} className="flex flex-col gap-3 sm:gap-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
               <div>
-                <h2 className="font-serif text-3xl text-primary">
+                <h2 className="font-serif text-xl text-primary sm:text-3xl">
                   {latestPlan ? t('diet.savedPlan') : t('diet.todayPlan')}
                 </h2>
-                {latestPlan?.notes && <p className="mt-1 text-sm text-muted-foreground">{tr(latestPlan.notes)}</p>}
+                {latestPlan?.notes && <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground sm:mt-1 sm:line-clamp-none sm:text-sm">{tr(latestPlan.notes)}</p>}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {savedPlans.length > 1 && (
@@ -730,12 +756,13 @@ export function Diet() {
             </div>
 
             {/* Live Healix Behaviour & Health Signals Strip + Gemini Holistic Analysis */}
-            <Card className="flex flex-col gap-3 border-primary/20 bg-secondary/30">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="flex items-center gap-2 text-sm font-semibold text-primary">
-                  <Sparkles className="size-4" /> {tr('Holistic AI health & behaviour analysis')}
-                </p>
-              </div>
+            <CollapsibleCard
+              title={tr('Holistic AI health & behaviour analysis')}
+              icon={<Sparkles className="size-4 shrink-0 text-primary" />}
+              subtitle={`${tr('Water')} ${latestPlan?.analysis?.recordedSignals?.avgWaterGlasses ?? day.water}/${latestPlan?.analysis?.recordedSignals?.waterGoal ?? (data.profile.waterGoalGlasses || 8)} · ${tr('Meds')} ${latestPlan?.analysis?.recordedSignals?.activeMedicinesCount ?? activeMedicinesList.length}`}
+              mobileCollapsed
+              className="border-primary/20 bg-secondary/30"
+            >
 
               <div className="flex flex-wrap gap-2 text-xs">
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-card px-3 py-1 text-foreground">
@@ -805,20 +832,20 @@ export function Diet() {
                   {tr('Generate an AI plan to have Gemini analyze your hydration, sleep, activity, active medicines, symptoms, and daily needs into tailored meals.')}
                 </p>
               )}
-            </Card>
+            </CollapsibleCard>
 
             {!latestPlan ? (
-              <Card className="flex flex-col items-center gap-4 py-12 text-center">
+              <Card className="flex flex-col items-center gap-3 py-8 text-center sm:gap-4 sm:py-12">
                 <ChefHat className="size-10 text-primary" />
                 <div className="max-w-md space-y-1">
-                  <p className="font-serif text-2xl text-primary">{tr('No static meal template — build your personalised plan')}</p>
-                  <p className="text-sm text-muted-foreground">
+                  <p className="font-serif text-xl text-primary sm:text-2xl">{tr('No static meal template — build your personalised plan')}</p>
+                  <p className="text-xs text-muted-foreground sm:text-sm">
                     {tr('Click Generate AI plan above to save your profile, answer a few quick questions, and get tailored meals with nutrition pie charts and recipes.')}
                   </p>
                 </div>
               </Card>
             ) : (
-              <div className="grid gap-5 md:grid-cols-2">
+              <div className="no-scrollbar -mx-3 flex snap-x snap-mandatory gap-3 overflow-x-auto px-3 pb-1 md:mx-0 md:grid md:grid-cols-2 md:gap-5 md:overflow-visible md:px-0">
                 {latestPlan.meals.map((m) => {
                   const logged = day.meals.some((x) => x.name === m.name)
                   const savedFav = favoriteMeals.find((f) => f.name === m.name)
@@ -828,7 +855,7 @@ export function Diet() {
                   const webRecipeUrl = `https://www.google.com/search?q=${qWeb}`
                   const videoRecipeUrl = `https://www.youtube.com/results?search_query=${qVideo}`
                   return (
-                    <article key={m.slot} className="flex flex-col overflow-hidden rounded-3xl border border-border bg-card shadow-sm transition hover:border-primary/40">
+                    <article key={m.slot} className="flex w-[86vw] max-w-sm shrink-0 snap-start flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-sm transition hover:border-primary/40 sm:rounded-3xl md:w-auto md:max-w-none">
                       <div className="flex items-center justify-between border-b border-border/70 bg-secondary/45 px-5 py-4">
                         <div className="flex flex-col">
                           <span className="text-xs font-semibold uppercase tracking-wider text-primary">{tr(m.slot)}</span>
@@ -1048,21 +1075,22 @@ export function Diet() {
               const shareText = shareLines.join('\n')
 
               return (
-                <Card className="flex flex-col gap-4 border-primary/20">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <ShoppingBasket className="size-4 text-primary" />
-                        <h3 className="font-serif text-xl text-primary">{tr('Smart Grocery List')}</h3>
-                        <span className="rounded-full bg-secondary px-2.5 py-0.5 text-[11px] font-medium text-primary">
-                          {checkedCount}/{activeEntries.length} {tr('picked')}
-                        </span>
-                      </div>
-                      <p className="text-xs text-muted-foreground">
-                        {tr('Extracts raw ingredients from your current AI meal plan and automatically skips items you already have at home.')}
-                      </p>
-                    </div>
-
+                <CollapsibleCard
+                  title={tr('Smart Grocery List')}
+                  icon={<ShoppingBasket className="size-4 shrink-0 text-primary" />}
+                  badge={
+                    <span className="rounded-full bg-secondary px-2 py-0.5 text-[11px] font-medium text-primary">
+                      {checkedCount}/{activeEntries.length} {tr('picked')}
+                    </span>
+                  }
+                  subtitle={tr('Auto-extracted ingredients skipping items already at home')}
+                  mobileCollapsed
+                  className="border-primary/20"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs text-muted-foreground">
+                      {tr('Extracts raw ingredients from your current AI meal plan and automatically skips items you already have at home.')}
+                    </p>
                     <div className="flex items-center gap-1 rounded-full border border-border bg-secondary/40 p-1 text-xs">
                       <button
                         type="button"
@@ -1212,7 +1240,7 @@ export function Diet() {
 
                   {/* Add custom item + Export / Share */}
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-3">
-                    <div className="flex min-w-[220px] flex-1 items-center gap-2">
+                    <div className="flex w-full items-center gap-2 sm:min-w-[220px] sm:flex-1">
                       <input
                         type="text"
                         value={groceryInput}
@@ -1274,7 +1302,7 @@ export function Diet() {
                       </a>
                     </div>
                   </div>
-                </Card>
+                </CollapsibleCard>
               )
             })()}
           </section>
@@ -1321,18 +1349,18 @@ export function Diet() {
             </Card>
           )}
 
-          <Card className="flex flex-col gap-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-primary">
-                <Scale className="size-5" />
-                <h2 className="font-serif text-2xl">{tr('Adult BMI calculator')}</h2>
-              </div>
-              {bmi !== null && (
-                <span className="rounded-full bg-secondary px-3 py-1 text-xs font-semibold text-primary">
+          <CollapsibleCard
+            title={tr('Adult BMI calculator')}
+            icon={<Scale className="size-4 shrink-0 text-primary" />}
+            badge={
+              bmi !== null ? (
+                <span className="rounded-full bg-secondary px-2.5 py-0.5 text-xs font-semibold text-primary">
                   BMI {bmi.toFixed(1)} · {tr(bmiCategory || '')}
                 </span>
-              )}
-            </div>
+              ) : undefined
+            }
+            mobileCollapsed
+          >
             <div className="grid gap-3 sm:grid-cols-3">
               <Field label={tr('Height (cm)')} htmlFor="bmi-h">
                 <input
@@ -1374,7 +1402,7 @@ export function Diet() {
                 ? tr('Enter your height (cm) and weight (kg) to calculate adult BMI. Unknown values are never assumed.')
                 : tr('WHO adult BMI categories: <18.5 Underweight · 18.5–24.9 Normal · 25.0–29.9 Overweight · ≥30.0 Obese. Note: for South Asian adults, doctors often review cardiometabolic risk starting around BMI 23.0.')}
             </p>
-          </Card>
+          </CollapsibleCard>
 
           <section className="grid gap-4 lg:grid-cols-[1.2fr_1fr]">
             <Card className="flex flex-col gap-4">
@@ -1508,9 +1536,8 @@ export function Diet() {
                 {day.meals.length} {tr('meals')} · ~{kcal.toLocaleString('en-IN')} kcal — {tr('listen to your hunger and digestive comfort.')}
               </p>
             </Card>
-            <Card className="flex flex-col gap-4">
-              <h2 className="font-serif text-2xl text-primary">{tr('Food groups')}</h2>
-              <div className="grid grid-cols-2 gap-3">
+            <CollapsibleCard title={tr('Food groups')} subtitle={tr('Quick-tap to log a meal')} mobileCollapsed>
+              <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
                 {FOOD_CATEGORIES.map((c, i) => (
                   <button
                     key={c.id}
@@ -1526,21 +1553,20 @@ export function Diet() {
                       }))
                       setOpen(true)
                     }}
-                    className="flex cursor-pointer flex-col items-start gap-2 rounded-2xl bg-secondary/50 p-4 text-left transition hover:bg-secondary"
+                    className="flex cursor-pointer flex-col items-start gap-2 rounded-2xl bg-secondary/50 p-3.5 text-left transition hover:bg-secondary sm:p-4"
                   >
                     <PictogramBadge name={(['nutrition', 'heart', 'lungs', 'nutrition', 'hydration', 'activity'] as const)[i]} size="sm" tone="white" />
                     <span className="text-sm font-medium text-foreground">{tr(c.label)}</span>
-                    <span className="text-xs leading-snug text-muted-foreground">{tr(c.example)}</span>
+                    <span className="line-clamp-2 text-xs leading-snug text-muted-foreground">{tr(c.example)}</span>
                   </button>
                 ))}
               </div>
-            </Card>
+            </CollapsibleCard>
           </section>
 
-          <Card className="flex flex-col gap-3">
-            <h2 className="font-serif text-2xl text-primary">{tr('Weekly meals logged')}</h2>
+          <CollapsibleCard title={tr('Weekly meals logged')} mobileCollapsed>
             <WeeklyChart metric="kcal" />
-          </Card>
+          </CollapsibleCard>
         </div>
       )}
 
@@ -1880,9 +1906,9 @@ export function Diet() {
                 )}
               </Card>
 
-              <div className="grid gap-4 md:grid-cols-2">
+              <div className="no-scrollbar -mx-3 flex snap-x snap-mandatory gap-3 overflow-x-auto px-3 pb-1 md:mx-0 md:grid md:grid-cols-2 md:gap-4 md:overflow-visible md:px-0">
                 {routine.days.map((d) => (
-                  <Card key={d.day} className="flex flex-col gap-2.5">
+                  <Card key={d.day} className="flex w-[84vw] max-w-sm shrink-0 snap-start flex-col gap-2.5 md:w-auto md:max-w-none">
                     <div className="flex items-center justify-between gap-2 border-b border-border/60 pb-2">
                       <span className="font-serif text-lg text-primary">{tr(d.label)}</span>
                       <span className="rounded-full bg-secondary px-2.5 py-0.5 text-[11px] font-medium text-primary">
